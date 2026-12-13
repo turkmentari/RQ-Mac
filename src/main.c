@@ -2235,6 +2235,7 @@ typedef struct {
     Buf ghost, lit, peakc, glow, litr, glowr; /* litr/glowr: LED yazıdaki kırmızı rakamlar */
     RECT dirty;
     RECT toggle; /* sol panelde SPOTIFY ON/OFF yazısı (tıklanır) */
+    int fo;      /* çerçevenin barlardan taşma payı (yoksa 0): etiketler çerçevenin köşelerine hizalanır */
     int box_top; /* analizörün (çerçeve varsa çerçevenin) üst kenarı: bilgi yazısı bunun üstündeki boşluğa ortalanır */
 } Panel;
 
@@ -2436,6 +2437,12 @@ static void panel_build(Scene *S, Panel *P, const Settings *s, const Theme *th, 
         fo = pad + fw;
     }
     P->box_top = P->y0 - fo;
+    P->fo = fo;
+    { /* başlık / göstergeler: analizörün (çerçevenin) hemen üstünde, köşelere hizalı */
+        int hb = line_h(S->font) + line_h(S->small);
+        int ty = P->box_top - hb - 6;
+        if (ty > P->title_y) P->title_y = ty;
+    }
 
     /* frekans / dB ölçeği her zaman çizilir; L yalnızca başlığı ve göstergeleri kapatır */
     if (reserve_labels && n > 0) {
@@ -2502,8 +2509,8 @@ static void panel_build(Scene *S, Panel *P, const Settings *s, const Theme *th, 
             wchar_t sub[64];
             _snwprintf(sub, 64, L"%d-BAND  REAL TIME  FFT", n);
             sub[63] = 0;
-            draw_text(dc, font, P->xs[0], P->title_y, title, lab);
-            draw_text(dc, small, P->xs[0], P->title_y + line_h(font), sub, dim);
+            draw_text(dc, font, P->xs[0] - P->fo, P->title_y, title, lab);
+            draw_text(dc, small, P->xs[0] - P->fo, P->title_y + line_h(font), sub, dim);
         }
         GdiFlush();
     }
@@ -2520,7 +2527,7 @@ static void draw_annunciators(Scene *S, Panel *P, HDC dc, RGB3 lab, const Status
     int act[7] = {st->source == SRC_LOOPBACK, st->source == SRC_MIC, st->source == SRC_DEMO,
                   st->peak_mode != PEAK_OFF, st->peak_mode == PEAK_CONT, st->stereo, st->signal};
     int group_end[3] = {2, 4, 6};
-    int x = P->xs[P->n - 1] + P->bw, y = P->title_y;
+    int x = P->xs[P->n - 1] + P->bw + P->fo, y = P->title_y;
     for (int i = 6; i >= 0; i--) {
         int w = text_size(S->font, ANN_TEXT[i]).cx;
         x -= w;
@@ -2530,7 +2537,7 @@ static void draw_annunciators(Scene *S, Panel *P, HDC dc, RGB3 lab, const Status
     }
     (void)group_end;
     int iw = text_size(S->small, st->info).cx;
-    draw_text(dc, S->small, P->xs[P->n - 1] + P->bw - iw, y + line_h(S->font), st->info, cscale(lab, 0.45));
+    draw_text(dc, S->small, P->xs[P->n - 1] + P->bw + P->fo - iw, y + line_h(S->font), st->info, cscale(lab, 0.45));
 }
 
 /* ======================================================================
@@ -2740,7 +2747,7 @@ static void scene_draw(Scene *S, Dib *scr, const Settings *s, const Theme *th, i
         Panel *P = &S->p[pi];
         int m = P->glow_m;
         int top = (show_labels && P->spec.ann ? P->title_y : P->y0) - m - 2;
-        RECT d = {P->xs[0] - m - 2, top, P->xs[P->n - 1] + P->bw + m + 2, P->y0 + P->col_h + m + 2};
+        RECT d = {P->xs[0] - m - 2 - P->fo, top, P->xs[P->n - 1] + P->bw + m + 2 + P->fo, P->y0 + P->col_h + m + 2};
         if (show_labels && P->spec.ann) d.left = P->spec.vp.left; /* bilgi satırı uzun olabilir */
         if (d.left < 0) d.left = 0;
         if (d.top < 0) d.top = 0;
@@ -2832,7 +2839,7 @@ static void draw_osd(Dib *scr, const wchar_t *text, double alpha, const Theme *t
         for (int pi = 0; pi < g_sc.np && pi < 2; pi++) {
             const Panel *P = &g_sc.p[pi];
             if (P->n <= 0) continue;
-            int top = P->spec.vp.top, gap = P->box_top - top;
+            int top = P->spec.vp.top, gap = (P->title_y < P->box_top ? P->title_y : P->box_top) - top; /* başlığın üstündeki boşluk */
             int cx = (P->xs[0] + P->xs[P->n - 1] + P->bw) / 2;
             int x = cx - w / 2, y = top + (gap - h) / 2;
             if (x + w > P->spec.vp.right) x = P->spec.vp.right - w;
@@ -7280,10 +7287,14 @@ static void render_frame(void) {
         int lh = line_h(g_sc.font);
         for (int pi = 0; pi < g_sc.np; pi++) {
             Panel *P = &g_sc.p[pi];
-            int y1 = P->title_y - 2, y2 = P->title_y + 2 * lh + 4;
-            int fy = P->y0 - P->glow_m - 5 - (s->frame_w > 0 ? s->frame_w : 0); /* çerçeveye/barlara dokunma */
+            int y1 = P->title_y - 2, y2 = P->title_y + lh + line_h(g_sc.small) + 3;
+            int fy = P->box_top - 1; /* çerçeveye/barlara dokunma */
             if (y2 > fy) y2 = fy;
-            int x1 = P->spec.vp.left, x2 = P->spec.vp.right;
+            int x1 = P->xs[0] - P->fo, x2 = P->xs[P->n - 1] + P->bw + P->fo; /* yalnız başlık alanı ("dB" kalsın) */
+            if (P->spec.ann) { /* bilgi satırı soldan taşabilir */
+                int iw = text_size(g_sc.small, info).cx;
+                if (x2 - iw < x1) x1 = x2 - iw;
+            }
             if (x1 < 0) x1 = 0;
             if (x2 > W) x2 = W;
             if (y1 < 0) y1 = 0;
