@@ -24,7 +24,7 @@ static void RQLog(NSString *fmt, ...) {
     va_start(ap, fmt);
     NSString *m = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
-    RQLog(@"%@", m);
+    NSLog(@"RQ: %@", m);
     @synchronized([NSProcessInfo processInfo]) {
         if (!opened) {
             opened = 1;
