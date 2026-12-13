@@ -1,0 +1,18 @@
+name: Mac derleme
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Derle (RQ.app + RQ.dmg)
+        run: sh build_mac.sh
+      - name: Mimari kontrolü
+        run: lipo -info build/RQ.app/Contents/MacOS/RQ
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RQ-mac
+          path: build/RQ.dmg
