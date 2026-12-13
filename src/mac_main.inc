@@ -180,7 +180,12 @@ static void lx_present(int full) {
         int aw = g_lx.o[0].w; /* pencereler ilk ekranda açılır */
         double sc = fmin(*popwin_scale(p), fmin((double)(aw - 16) / w, (double)(g_lx.H - 6) / h));
         int dw = (int)(w * sc + 0.5), dh = (int)(h * sc + 0.5);
-        int x = (aw - dw) / 2, y = (g_lx.H - dh) / 2;
+        int x = (aw - dw) / 2 + g_lx.pop_dx[i], y = (g_lx.H - dh) / 2 + g_lx.pop_dy[i];
+        /* ekrandan tamamen çıkmasın: en az 60 px görünür kalsın */
+        if (x > aw - 60) x = aw - 60;
+        if (x + dw < 60) x = 60 - dw;
+        if (y > g_lx.H - 40) y = g_lx.H - 40;
+        if (y < 0) y = 0;
         SetRect(&g_lx.pop[i], x, y, x + dw, y + dh);
         g_lx.pop_sc[i] = sc;
         lx_blend_scaled(o, &p->dib.b, x, y, dw, dh, 242);
@@ -227,6 +232,15 @@ static void lx_mouse_down(int button, int x, int y) {
     int pi = lx_pop_at(x, y);
     if (pi >= 0) {
         if (button == SDL_BUTTON_LEFT) {
+            /* yardım her yerinden, Görünüm ve EQ boş (siyah) yerlerinden tutulup taşınır */
+            double sc = g_lx.pop_sc[pi] > 0 ? g_lx.pop_sc[pi] : 1;
+            int cx = (int)((x - g_lx.pop[pi].left) / sc), cy = (int)((y - g_lx.pop[pi].top) / sc);
+            if (pi == 0 || (pi == 1 && !picker_hit(cx, cy)) || (pi == 2 && !eq_hit(cx, cy))) {
+                g_lx.drag = pi + 1;
+                g_lx.drag_mx = x; g_lx.drag_my = y;
+                g_lx.drag_ox = g_lx.pop_dx[pi]; g_lx.drag_oy = g_lx.pop_dy[pi];
+                return;
+            }
             g_lx.cap = pi;
             lx_pop_mouse(pi, WM_LBUTTONDOWN, x, y, lx_mk() | MK_LBUTTON);
         } else if (button == SDL_BUTTON_RIGHT) {
@@ -262,6 +276,7 @@ static void lx_mouse_down(int button, int x, int y) {
 }
 static void lx_mouse_up(int button, int x, int y) {
     if (button == SDL_BUTTON_LEFT) {
+        g_lx.drag = 0;
         if (g_lx.cap >= 0) lx_pop_mouse(g_lx.cap, WM_LBUTTONUP, x, y, lx_mk() & ~(WPARAM)MK_LBUTTON);
         g_lx.cap = -1;
         g.ed_drag = 0;
@@ -271,6 +286,12 @@ static void lx_mouse_move(int x, int y) {
     if (g_lx.menu) {
         int it = lx_menu_hit(x, y);
         g_lx.menu_hot = it >= 0 ? it : -1;
+        return;
+    }
+    if (g_lx.drag) {
+        int i = g_lx.drag - 1;
+        g_lx.pop_dx[i] = g_lx.drag_ox + x - g_lx.drag_mx;
+        g_lx.pop_dy[i] = g_lx.drag_oy + y - g_lx.drag_my;
         return;
     }
     if (g.edit_layout) {
