@@ -20,9 +20,10 @@ jobs:
           PID=$!
           sleep 8
           screencapture -x build/ekran.png || true
-          if kill -0 $PID 2>/dev/null; then echo "RQ calisiyor"; kill $PID; else echo "RQ KAPANDI"; cat build/run.log; exit 1; fi
+          if kill -0 $PID 2>/dev/null; then echo "RQ calisiyor"; kill $PID; else echo "RQ KAPANDI"; cat build/run.log; cat ~/Library/Logs/RQ.log || true; sleep 5; for f in ~/Library/Logs/DiagnosticReports/RQ*; do head -c 6000 "$f"; done; exit 1; fi
           sleep 2
           cat build/run.log
+          cat ~/Library/Logs/RQ.log || true
           ls -la "$HOME/Library/Application Support/RetroQualizer/" || true
       - name: Sürüm sayfasına koy (Releases > RQ Mac)
         env:
