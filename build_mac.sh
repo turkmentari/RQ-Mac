@@ -36,7 +36,11 @@ cp fonts/DejaVuSansMono.ttf fonts/DejaVuSansMono-Bold.ttf "$APP/Contents/Resourc
 cp -R $OUT/SDL2.framework "$APP/Contents/Frameworks/"
 
 # Apple geliştirici kimliği olmadan "ad-hoc" imza (Apple Silicon'da çalışması için gerekli)
-codesign --force --deep --sign - "$APP"
+# Sabit kimlik: yeni derlemelerde macOS ekran kaydı iznini aynı uygulamaya ait saysın
+codesign --force --sign - "$APP/Contents/Frameworks/SDL2.framework"
+codesign --force --sign - --identifier com.retroqualizer.rq \
+    --requirements '=designated => identifier "com.retroqualizer.rq"' "$APP"
+codesign -dr - "$APP" 2>&1 | tail -1
 
 echo "DMG hazırlanıyor..."
 rm -rf $OUT/dmg $OUT/RQ.dmg

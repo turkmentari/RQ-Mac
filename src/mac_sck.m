@@ -12,6 +12,33 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <string.h>
+#include <math.h>
+#include <stdarg.h>
+
+/* tanı kaydı: ~/Library/Logs/RQ.log (her açılışta yeniden başlar) */
+static void RQLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+static void RQLog(NSString *fmt, ...) {
+    static FILE *f;
+    static int opened;
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *m = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    RQLog(@"%@", m);
+    @synchronized([NSProcessInfo processInfo]) {
+        if (!opened) {
+            opened = 1;
+            NSString *p = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/RQ.log"];
+            f = fopen(p.fileSystemRepresentation, "w");
+        }
+        if (f) {
+            NSString *t = [NSDateFormatter localizedStringFromDate:[NSDate date] dateStyle:NSDateFormatterNoStyle
+                                                          timeStyle:NSDateFormatterMediumStyle];
+            fprintf(f, "%s  %s\n", t.UTF8String, m.UTF8String);
+            fflush(f);
+        }
+    }
+}
 
 typedef void (*RqAudioCb)(void *ud, const float *l, const float *r, int frames, int rate);
 
@@ -28,7 +55,11 @@ const char *mac_ui_lang(void) {
 
 /* ---- ekran kaydı izni ---- */
 int mac_screen_permission(int ask) {
-    if (CGPreflightScreenCaptureAccess()) return 1;
+    static int last = -1;
+    int ok = CGPreflightScreenCaptureAccess() ? 1 : 0;
+    if (ok != last || ask) RQLog(@"ekran kaydi izni: %s%s", ok ? "VAR" : "YOK", ask && !ok ? " (izin isteniyor)" : "");
+    last = ok;
+    if (ok) return 1;
     if (ask) CGRequestScreenCaptureAccess(); /* ilk seferde sistem izin penceresini açar */
     return 0;
 }
@@ -42,6 +73,8 @@ int mac_screen_permission(int ask) {
 @implementation RQAudioOut {
     float *_l, *_r;
     int _cap;
+    long _nbuf;
+    float _peak;
 }
 - (void)dealloc {
     free(_l);
@@ -75,6 +108,19 @@ int mac_screen_permission(int ask) {
     if (st != noErr) return;
     int ch = (int)asbd->mChannelsPerFrame;
     int rate = (int)(asbd->mSampleRate + 0.5);
+    if (_nbuf == 0)
+        RQLog(@"ilk ses tamponu: %d Hz, %d kanal, %s, %d kare, %u tampon", rate, ch,
+              (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) ? "ayri" : "ic ice", frames,
+              (unsigned)abl.l.mNumberBuffers);
+    {
+        const float *a = (const float *)abl.l.mBuffers[0].mData;
+        int n0 = (int)(abl.l.mBuffers[0].mDataByteSize / sizeof(float));
+        for (int i = 0; a && i < n0; i++) { float v = fabsf(a[i]); if (v > _peak) _peak = v; }
+    }
+    if (++_nbuf % 500 == 0) { /* ~10 sn'de bir */
+        RQLog(@"ses: %ld tampon, son 10 sn tepe %.4f", _nbuf, _peak);
+        _peak = 0;
+    }
     [self ensure:frames];
     if (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) {
         const float *a = (const float *)abl.l.mBuffers[0].mData;
@@ -97,7 +143,7 @@ int mac_screen_permission(int ask) {
     if (bb) CFRelease(bb);
 }
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
-    NSLog(@"RQ: ses akisi durdu: %@", error);
+    RQLog(@"ses akisi durdu: %@", error);
     self.failed = YES;
 }
 @end
@@ -128,7 +174,10 @@ int mac_sck_failed(void) {
 int mac_sck_start(RqAudioCb cb, void *ud) {
     {
         mac_sck_stop();
-        if (!mac_screen_permission(1)) return 0;
+        static int asked;
+        mac_screen_permission(!asked); /* yalnızca kayıt + ilk seferde izin penceresi */
+        asked = 1;
+        /* asıl sınama ScreenCaptureKit'in kendisi: Ventura'da ön kontrol izin verilmişken de YOK diyebiliyor */
         if (!g_q) g_q = dispatch_queue_create("rq.audio", DISPATCH_QUEUE_SERIAL);
 
         __block SCShareableContent *content = nil;
@@ -136,11 +185,15 @@ int mac_sck_start(RqAudioCb cb, void *ud) {
         [SCShareableContent getShareableContentExcludingDesktopWindows:YES
                                                    onScreenWindowsOnly:YES
                                                      completionHandler:^(SCShareableContent *c, NSError *e) {
-                                                       if (e) NSLog(@"RQ: SCShareableContent: %@", e);
+                                                       if (e) RQLog(@"SCShareableContent: %@", e);
                                                        content = c;
                                                        dispatch_semaphore_signal(sem);
                                                      }];
-        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) return 0;
+        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) {
+            RQLog(@"SCShareableContent zaman asimi");
+            return 0;
+        }
+        RQLog(@"ekranlar: %lu", (unsigned long)content.displays.count);
         if (!content || content.displays.count == 0) return 0;
 
         SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:content.displays[0] excludingWindows:@[]];
@@ -161,23 +214,27 @@ int mac_sck_start(RqAudioCb cb, void *ud) {
         SCStream *s = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:out];
         NSError *err = nil;
         if (![s addStreamOutput:out type:SCStreamOutputTypeAudio sampleHandlerQueue:g_q error:&err]) {
-            NSLog(@"RQ: addStreamOutput(audio): %@", err);
+            RQLog(@"addStreamOutput(audio): %@", err);
             return 0;
         }
         /* görüntü çıkışı da eklenir (yoksa macOS her karede uyarı yazar); kareler atılır */
         /* hata işaretçisi NULL verilmemeli: macOS 13 hata olunca NULL'a yazıp çöküyor */
         NSError *err2 = nil;
         if (![s addStreamOutput:out type:SCStreamOutputTypeScreen sampleHandlerQueue:g_q error:&err2])
-            NSLog(@"RQ: addStreamOutput(screen): %@", err2);
+            RQLog(@"addStreamOutput(screen): %@", err2);
 
         __block BOOL ok = NO;
         dispatch_semaphore_t sem2 = dispatch_semaphore_create(0);
         [s startCaptureWithCompletionHandler:^(NSError *e) {
-          if (e) NSLog(@"RQ: startCapture: %@", e);
+          if (e) RQLog(@"startCapture: %@", e);
           ok = e == nil;
           dispatch_semaphore_signal(sem2);
         }];
-        if (dispatch_semaphore_wait(sem2, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0 || !ok) return 0;
+        if (dispatch_semaphore_wait(sem2, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0 || !ok) {
+            RQLog(@"ses akisi baslatilamadi%s", ok ? "" : " (zaman asimi ya da hata)");
+            return 0;
+        }
+        RQLog(@"ses akisi basladi");
         g_stream = s;
         g_out = out;
         return 1;

@@ -428,7 +428,8 @@ static void mac_audio_tick(void) {
     next = t + 3.0;
     if (g_mac_noperm) {
         osd(L"%ls", TR(L"EKRAN KAYDI IZNI GEREKLI"));
-        if (mac_screen_permission(0)) mac_audio_start();
+        static int tries;
+        if (++tries % 2 == 0) mac_audio_start(); /* 6 sn'de bir yeniden dene (izin sonradan verilmiş olabilir) */
     } else if (mac_sck_failed()) {
         mac_audio_start(); /* akış durmuş (ekran değişti vb.): yeniden aç */
     }
