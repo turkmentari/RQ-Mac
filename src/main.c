@@ -153,15 +153,16 @@ typedef struct {
     int custom[3][3], frame[3], elc[3], el[3][3];
     wchar_t name[EQP_NAME];
     int look;               /* görünüm ayarları da kayıtlı mı (eski presetlerde yalnızca renkler var) */
-    double lk[35];          /* [30..31] pencere boyutu (0 = yok); bant, segment, genişlik, yükseklik, tepe, kazanç, düşüş, stereo yerleşimi... (look_get) */
+    double lk[36];          /* [35] segment kalınlığı px (0 OTO, -1 kayıtta yok); [30..31] pencere boyutu (0 = yok); bant, segment, genişlik, yükseklik, tepe, kazanç, düşüş, stereo yerleşimi... (look_get) */
 } ColorPreset;
 #define CP_NUMS 26
-#define CP_LOOK 35
+#define CP_LOOK 36
 
 typedef struct {
     int bands, source, theme, peak_mode, start_fullscreen;
     int bar_width, bar_gap, segments;
     double height_scale, segment_gap_ratio;
+    int seg_px;             /* segment kalınlığı (px); 0 = OTO (segment aralığından) */
     int fft_size;
     double db_range, gain_db, slope_db_per_oct, attack_ms, fall_speed;
     double peak_hold_s, peak_gravity;
@@ -247,6 +248,7 @@ static void settings_validate(Settings *s) {
     s->segments = clampi(s->segments, 6, MAXSEG);
     s->height_scale = clampd(s->height_scale, 0.15, 1.0);
     s->segment_gap_ratio = clampd(s->segment_gap_ratio, 0.0, 0.7);
+    s->seg_px = clampi(s->seg_px, 0, 200);
     s->db_range = clampd(s->db_range, 20.0, 100.0);
     s->gain_db = clampd(s->gain_db, -30.0, 40.0);
     s->fall_speed = clampd(s->fall_speed, 0.1, 8.0);
@@ -487,6 +489,7 @@ static int settings_load_file(Settings *s, const wchar_t *path) {
     jint(js, "segments", &s->segments);
     jnum(js, "height_scale", &s->height_scale);
     jnum(js, "segment_gap_ratio", &s->segment_gap_ratio);
+    jint(js, "segment_px", &s->seg_px);
     jint(js, "fft_size", &s->fft_size);
     jnum(js, "db_range", &s->db_range);
     jnum(js, "gain_db", &s->gain_db);
@@ -583,6 +586,7 @@ static int settings_load_file(Settings *s, const wchar_t *path) {
             if (nl < 32) c->lk[30] = c->lk[31] = 0;
             if (nl < 34) c->lk[32] = c->lk[33] = 0; /* etiket / kumanda boyutu yok: değiştirme */
             if (nl < 35) c->lk[34] = 0; /* menü boyutu yok: değiştirme */
+            if (nl < 36) c->lk[35] = -1; /* segment kalınlığı yok: değiştirme */
         }
     }
     jint(js, "language", &s->lang);
@@ -661,7 +665,8 @@ static void settings_save(const Settings *s) {
             s->bands, SOURCE_KEYS[s->source], theme_key, PEAK_KEYS[s->peak_mode]);
     fprintf(f, "  \"start_fullscreen\": %s,\n", B(s->start_fullscreen));
     fprintf(f, "  \"bar_width\": %d,\n  \"bar_gap\": %d,\n  \"segments\": %d,\n", s->bar_width, s->bar_gap, s->segments);
-    fprintf(f, "  \"height_scale\": %.6g,\n  \"segment_gap_ratio\": %.6g,\n", s->height_scale, s->segment_gap_ratio);
+    fprintf(f, "  \"height_scale\": %.6g,\n  \"segment_gap_ratio\": %.6g,\n  \"segment_px\": %d,\n", s->height_scale,
+            s->segment_gap_ratio, s->seg_px);
     fprintf(f, "  \"fft_size\": %d,\n  \"db_range\": %.6g,\n  \"gain_db\": %.6g,\n", s->fft_size, s->db_range, s->gain_db);
     fprintf(f, "  \"slope_db_per_oct\": %.6g,\n  \"attack_ms\": %.6g,\n  \"fall_speed\": %.6g,\n", s->slope_db_per_oct,
             s->attack_ms, s->fall_speed);
@@ -2050,6 +2055,8 @@ static const wchar_t *const I18N[][4] = {
     {L"PRESET: %ls", L"PRESET: %ls", L"PRESET: %ls", L"ПРЕСЕТ: %ls"},
     {L"SEGMENT BOSLUGU %%%d", L"SEGMENT GAP %%%d", L"SEGMENTABSTAND %%%d", L"ЗАЗОР СЕГМЕНТОВ %%%d"},
     {L"SIFIRLA", L"RESET", L"RESET", L"СБРОС"},
+    {L"SEGMENT KALINLIĞI", L"SEGMENT HEIGHT", L"SEGMENTHÖHE", L"ТОЛЩИНА СЕГМЕНТА"},
+    {L"OTO", L"AUTO", L"AUTO", L"АВТО"},
     {L"SONUK SEGMENT %%%d", L"GHOST SEGMENTS %%%d", L"GEISTERSEGMENTE %%%d", L"ТУСКЛЫЕ СЕГМЕНТЫ %%%d"},
     {L"STEREO (SOL | SAG)", L"STEREO (LEFT | RIGHT)", L"STEREO (LINKS | RECHTS)", L"СТЕРЕО (ЛЕВЫЙ | ПРАВЫЙ)"},
     {L"TAM EKRAN ETIKETLER %ls", L"FULLSCREEN LABELS %ls", L"VOLLBILD-BESCHRIFTUNG %ls", L"ПОДПИСИ (ПОЛНЫЙ ЭКРАН) %ls"},
@@ -2234,7 +2241,7 @@ typedef struct {
 typedef struct {
     int scr_w, scr_h, zoom_i, n, sr, nbands, np;
     PanelSpec specs[2];
-    int bar_width, bar_gap, segments, hs_i, sgr_i, ghost_i, glow, reserve, show, dbr_i;
+    int bar_width, bar_gap, segments, hs_i, sgr_i, ghost_i, glow, reserve, show, dbr_i, seg_px;
     int theme, custom[9];
     int frame_w, frame_color[3];
     int el_custom[3], el_col[3][3];
@@ -2273,6 +2280,7 @@ static RGB3 el_default(const Theme *th, int i) {
     return cmix(theme_color_at(th, 0.95), WHITE, th->peak_whiten);
 }
 
+static int g_seg_auto_px; /* son çizimde bir segmentin kalınlığı (px, ölçeksiz): OTO'dan çıkışta başlangıç */
 static void panel_build(Scene *S, Panel *P, const Settings *s, const Theme *th, int n, wchar_t (*labels)[12],
                         int reserve_labels, int draw_labels, double zoom) {
     P->n = n;
@@ -2358,7 +2366,12 @@ static void panel_build(Scene *S, Panel *P, const Settings *s, const Theme *th, 
     int segs = s->segments;
     double pitch = (double)col_h / segs;
     double g_ = pitch * s->segment_gap_ratio;
+    if (s->seg_px > 0) { /* sabit kalınlık: yükseklik ve segment sayısı aynı, aradaki boşluk kalan kısım */
+        double th = fmin(fmax(1.0, s->seg_px * zoom), pitch);
+        g_ = pitch - th;
+    }
     if (pitch - g_ < 1) g_ = fmax(0.0, pitch - 1);
+    g_seg_auto_px = (int)lround((pitch - g_) / (zoom > 0 ? zoom : 1));
     for (int i = 0; i < segs; i++) { /* i = 0 en alttaki segment */
         int top = (int)lround(col_h - (i + 1) * pitch + g_ / 2);
         int bot = (int)lround(col_h - i * pitch - g_ / 2);
@@ -2650,6 +2663,7 @@ static void scene_draw(Scene *S, Dib *scr, const Settings *s, const Theme *th, i
     k.bar_width = s->bar_width; k.bar_gap = s->bar_gap; k.segments = s->segments;
     k.hs_i = (int)lround(s->height_scale * 1000);
     k.sgr_i = (int)lround(s->segment_gap_ratio * 1000);
+    k.seg_px = s->seg_px;
     k.ghost_i = (int)lround(s->ghost * 1000);
     k.glow = s->glow; k.reserve = reserve_labels; k.show = show_labels;
     k.dbr_i = (int)lround(s->db_range * 10);
@@ -3236,10 +3250,10 @@ static void build_wheel(int R) {
 }
 
 /* renklerin altındaki ayar satırları (iki sütun): yazı, -, değer, + */
-enum { PR_FRAME, PR_MENU, PR_LABEL, PR_NUM, PR_SEGS, PR_SEGGAP, PR_BARW, PR_PEAK, PR_GAP, PR_FALL, PR_GAIN, PR_GHOST, PR_N };
-#define PR_LEFT 6 /* sol sütundaki satır sayısı */
+enum { PR_FRAME, PR_MENU, PR_LABEL, PR_NUM, PR_SEGS, PR_SEGGAP, PR_SEGPX, PR_BARW, PR_PEAK, PR_GAP, PR_FALL, PR_GAIN, PR_GHOST, PR_N };
+#define PR_LEFT 7 /* sol sütundaki satır sayısı */
 static const wchar_t *PR_NAMES[PR_N] = {L"ÇERÇEVE KALINLIĞI", L"MENÜ BOYUTU", L"ETİKET BOYUTU", L"FREKANS/dB BOYUTU",
-                                        L"SEGMENT SAYISI", L"SEGMENT ARALIĞI", L"BAR GENİŞLİĞİ", L"PEAK HOLD SÜRESİ",
+                                        L"SEGMENT SAYISI", L"SEGMENT ARALIĞI", L"SEGMENT KALINLIĞI", L"BAR GENİŞLİĞİ", L"PEAK HOLD SÜRESİ",
                                         L"BARLAR ARASI BOŞLUK", L"BAR DÜŞÜŞ HIZI", L"KAZANÇ", L"GHOST SEGMENT"};
 
 /* satırın değer yazısı */
@@ -3254,7 +3268,14 @@ static void prow_text(int r, wchar_t *t, int n) {
     case PR_LABEL: _snwprintf(t, n, L"%%%.0f", s->label_scale * 100); break;
     case PR_NUM: _snwprintf(t, n, L"%%%.0f", s->num_scale * 100); break;
     case PR_SEGS: _snwprintf(t, n, L"%d", s->segments); break;
-    case PR_SEGGAP: _snwprintf(t, n, L"%%%d", (int)(s->segment_gap_ratio * 100 + 1e-6)); break;
+    case PR_SEGGAP:
+        if (s->seg_px > 0) wcsncpy(t, TR(L"OTO"), n); /* kalınlık sabitken boşluk ondan çıkar */
+        else _snwprintf(t, n, L"%%%d", (int)(s->segment_gap_ratio * 100 + 1e-6));
+        break;
+    case PR_SEGPX:
+        if (s->seg_px > 0) _snwprintf(t, n, L"%d px", s->seg_px);
+        else wcsncpy(t, TR(L"OTO"), n);
+        break;
     case PR_BARW: _snwprintf(t, n, L"%d px", s->bar_width); break;
     case PR_PEAK: _snwprintf(t, n, TR(L"%.1f sn"), s->peak_hold_s); break;
     case PR_GAP: _snwprintf(t, n, L"%d px", s->bar_gap); break;
@@ -3275,7 +3296,14 @@ static void prow_change(int r, int d) {
     case PR_LABEL: s->label_scale = d ? round(clampd(s->label_scale + d * 0.03, 0.5, 3.0) * 100) / 100 : 1.0; break;
     case PR_NUM: s->num_scale = d ? round(clampd(s->num_scale + d * 0.03, 0.5, 3.0) * 100) / 100 : 1.0; break;
     case PR_SEGS: s->segments = d ? clampi(s->segments + d, 6, MAXSEG) : df.segments; break;
-    case PR_SEGGAP: s->segment_gap_ratio = d ? round(clampd(s->segment_gap_ratio + d * 0.02, 0.0, 0.7) * 100) / 100 : df.segment_gap_ratio; break;
+    case PR_SEGGAP:
+        s->seg_px = 0; /* aralık elle ayarlanınca kalınlık OTO'ya döner */
+        s->segment_gap_ratio = d ? round(clampd(s->segment_gap_ratio + d * 0.02, 0.0, 0.7) * 100) / 100 : df.segment_gap_ratio;
+        break;
+    case PR_SEGPX: /* OTO'dan çıkarken şu anki kalınlıktan başlar; 1 px'in altı = OTO */
+        if (!d) s->seg_px = 0;
+        else s->seg_px = clampi((s->seg_px > 0 ? s->seg_px : (g_seg_auto_px > 0 ? g_seg_auto_px : 8)) + d, 0, 200);
+        break;
     case PR_BARW: s->bar_width = d ? clampi(s->bar_width + d * (s->bar_width < 12 ? 1 : 2), 2, 400) : df.bar_width; break;
     case PR_PEAK: s->peak_hold_s = d ? round(clampd(s->peak_hold_s + d * 0.1, 0.0, 30.0) * 10) / 10 : df.peak_hold_s; break;
     case PR_GAP: s->bar_gap = d ? clampi(s->bar_gap + d, 0, 200) : df.bar_gap; break;
@@ -3660,6 +3688,7 @@ static void cp_save(int i) {
     p->lk[32] = s->label_scale;
     p->lk[33] = s->num_scale;
     p->lk[34] = s->menu_scale;
+    p->lk[35] = s->seg_px;
     p->lk[30] = p->lk[31] = 0;
 #ifdef _WIN32
     remember_windowed(); /* tam ekrandaysa son pencere boyutu */
@@ -3687,6 +3716,7 @@ static void cp_load(int i) {
         if (p->lk[32] > 0) s->label_scale = clampd(p->lk[32], 0.5, 3.0);
         if (p->lk[33] > 0) s->num_scale = clampd(p->lk[33], 0.5, 3.0);
         if (p->lk[34] > 0) s->menu_scale = clampd(p->lk[34], 0.7, 2.0);
+        if (p->lk[35] >= 0) s->seg_px = clampi((int)p->lk[35], 0, 200);
         if (!s->stereo && g.edit_layout) layout_edit_end();
         if (bands != s->bands) {
             reconfigure();
@@ -7010,6 +7040,7 @@ static void handle_key(int vk) {
     } else if (vk == VK_UP || vk == VK_DOWN) {
         int d = vk == VK_UP ? 1 : -1;
         if (shift) {
+            s->seg_px = 0;
             s->segment_gap_ratio = round(clampd(s->segment_gap_ratio + d * 0.02, 0.0, 0.7) * 100) / 100;
             osd(TR(L"SEGMENT BOSLUGU %%%d"), (int)(s->segment_gap_ratio * 100 + 1e-6));
         } else {
@@ -7056,7 +7087,7 @@ static void handle_key(int vk) {
     } else if (vk == '0' || vk == VK_NUMPAD0) {
         Settings d = settings_defaults();
         s->bar_width = d.bar_width; s->bar_gap = d.bar_gap; s->segments = d.segments;
-        s->height_scale = d.height_scale; s->segment_gap_ratio = d.segment_gap_ratio;
+        s->height_scale = d.height_scale; s->segment_gap_ratio = d.segment_gap_ratio; s->seg_px = d.seg_px;
         s->ghost = d.ghost; s->glow = d.glow; s->gain_db = d.gain_db; s->fall_speed = d.fall_speed;
         s->label_scale = d.label_scale; s->num_scale = d.num_scale; s->menu_scale = d.menu_scale;
         g.force_full = 1;
