@@ -68,6 +68,18 @@ int mac_screen_permission(int ask) {
 @property(nonatomic) RqAudioCb cb;
 @property(nonatomic) void *ud;
 @property(atomic) BOOL failed;
+@property(atomic) long nraw, nerr;
+- (long)nbuf_;
+@end
+
+/* görüntü kareleri ayrı bir nesneye gider ve atılır (yalnızca sayılır) */
+@interface RQScreenSink : NSObject <SCStreamOutput>
+@property(atomic) long n;
+@end
+@implementation RQScreenSink
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type {
+    self.n++;
+}
 @end
 
 @implementation RQAudioOut {
@@ -75,6 +87,9 @@ int mac_screen_permission(int ask) {
     int _cap;
     long _nbuf;
     float _peak;
+}
+- (long)nbuf_ {
+    return _nbuf;
 }
 - (void)dealloc {
     free(_l);
@@ -88,59 +103,75 @@ int mac_screen_permission(int ask) {
     _r = (float *)malloc(sizeof(float) * n);
     _cap = n;
 }
+/* tamponun i. örneğini float olarak oku (float32 / int16 / int32) */
+static inline float rq_sample(const void *p, long i, int isfloat, int bits) {
+    if (isfloat) return bits == 64 ? (float)((const double *)p)[i] : ((const float *)p)[i];
+    if (bits == 16) return ((const int16_t *)p)[i] * (1.0f / 32768.0f);
+    if (bits == 32) return ((const int32_t *)p)[i] * (1.0f / 2147483648.0f);
+    return 0;
+}
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type {
-    if (type != SCStreamOutputTypeAudio || !CMSampleBufferIsValid(sb)) return;
+    if (type != SCStreamOutputTypeAudio) return;
+    self.nraw++;
+    if (!CMSampleBufferIsValid(sb)) { if (self.nraw <= 3) RQLog(@"ses tamponu gecersiz"); return; }
     CMFormatDescriptionRef fd = CMSampleBufferGetFormatDescription(sb);
     const AudioStreamBasicDescription *asbd = fd ? CMAudioFormatDescriptionGetStreamBasicDescription(fd) : NULL;
-    if (!asbd || asbd->mFormatID != kAudioFormatLinearPCM || !(asbd->mFormatFlags & kAudioFormatFlagIsFloat) ||
-        asbd->mBitsPerChannel != 32)
-        return;
+    if (!asbd) { if (self.nraw <= 3) RQLog(@"ses tamponunda bicim yok"); return; }
     int frames = (int)CMSampleBufferGetNumSamples(sb);
-    if (frames <= 0) return;
-    /* en çok 2 kanal; tamponlar ayrı (non-interleaved) ya da iç içe olabilir */
-    struct {
-        AudioBufferList l;
-        AudioBuffer extra[7];
-    } abl;
-    CMBlockBufferRef bb = NULL;
-    OSStatus st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-        sb, NULL, &abl.l, sizeof abl, NULL, NULL, kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &bb);
-    if (st != noErr) return;
-    int ch = (int)asbd->mChannelsPerFrame;
+    int ch = (int)asbd->mChannelsPerFrame, bits = (int)asbd->mBitsPerChannel;
+    int isfloat = (asbd->mFormatFlags & kAudioFormatFlagIsFloat) != 0;
+    int nonint = (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
     int rate = (int)(asbd->mSampleRate + 0.5);
-    if (_nbuf == 0)
-        RQLog(@"ilk ses tamponu: %d Hz, %d kanal, %s, %d kare, %u tampon", rate, ch,
-              (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) ? "ayri" : "ic ice", frames,
-              (unsigned)abl.l.mNumberBuffers);
-    {
-        const float *a = (const float *)abl.l.mBuffers[0].mData;
-        int n0 = (int)(abl.l.mBuffers[0].mDataByteSize / sizeof(float));
-        for (int i = 0; a && i < n0; i++) { float v = fabsf(a[i]); if (v > _peak) _peak = v; }
-    }
-    if (++_nbuf % 500 == 0) { /* ~10 sn'de bir */
-        RQLog(@"ses: %ld tampon, son 10 sn tepe %.4f", _nbuf, _peak);
-        _peak = 0;
+    if (self.nraw == 1)
+        RQLog(@"ilk ses tamponu: %d Hz, %d kanal, %d bit, %s, %s, %d kare, bicim %u bayrak %u", rate, ch, bits,
+              isfloat ? "float" : "tamsayi", nonint ? "ayri" : "ic ice", frames, (unsigned)asbd->mFormatID,
+              (unsigned)asbd->mFormatFlags);
+    if (asbd->mFormatID != kAudioFormatLinearPCM || frames <= 0 || ch <= 0 ||
+        !(bits == 16 || bits == 32 || (isfloat && bits == 64)))
+        return;
+    size_t need = 0;
+    OSStatus st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sb, &need, NULL, 0, NULL, NULL, 0, NULL);
+    if (need == 0) need = sizeof(AudioBufferList) + 16 * sizeof(AudioBuffer);
+    AudioBufferList *abl = (AudioBufferList *)malloc(need);
+    CMBlockBufferRef bb = NULL;
+    st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+        sb, NULL, abl, need, NULL, NULL, kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &bb);
+    if (st != noErr) {
+        if (self.nerr++ < 3) RQLog(@"ses tamponu okunamadi: hata %d", (int)st);
+        free(abl);
+        return;
     }
     [self ensure:frames];
-    if (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) {
-        const float *a = (const float *)abl.l.mBuffers[0].mData;
-        const float *b = abl.l.mNumberBuffers > 1 ? (const float *)abl.l.mBuffers[1].mData : a;
-        int n0 = (int)(abl.l.mBuffers[0].mDataByteSize / sizeof(float));
+    int bps = bits / 8;
+    if (nonint) {
+        const void *pa = abl->mBuffers[0].mData;
+        const void *pb = abl->mNumberBuffers > 1 ? abl->mBuffers[1].mData : pa;
+        int n0 = (int)(abl->mBuffers[0].mDataByteSize / bps);
         if (n0 < frames) frames = n0;
-        if (a && b && frames > 0) self.cb(self.ud, a, b, frames, rate);
-    } else {
-        const float *p = (const float *)abl.l.mBuffers[0].mData;
-        int n0 = ch > 0 ? (int)(abl.l.mBuffers[0].mDataByteSize / sizeof(float) / ch) : 0;
-        if (n0 < frames) frames = n0;
-        if (p && frames > 0) {
-            for (int i = 0; i < frames; i++) {
-                _l[i] = p[i * ch];
-                _r[i] = ch > 1 ? p[i * ch + 1] : p[i * ch];
-            }
-            self.cb(self.ud, _l, _r, frames, rate);
+        for (int i = 0; pa && pb && i < frames; i++) {
+            _l[i] = rq_sample(pa, i, isfloat, bits);
+            _r[i] = rq_sample(pb, i, isfloat, bits);
         }
+        if (!pa || !pb) frames = 0;
+    } else {
+        const void *p = abl->mBuffers[0].mData;
+        int n0 = (int)(abl->mBuffers[0].mDataByteSize / bps / ch);
+        if (n0 < frames) frames = n0;
+        for (int i = 0; p && i < frames; i++) {
+            _l[i] = rq_sample(p, (long)i * ch, isfloat, bits);
+            _r[i] = rq_sample(p, (long)i * ch + (ch > 1), isfloat, bits);
+        }
+        if (!p) frames = 0;
     }
     if (bb) CFRelease(bb);
+    free(abl);
+    if (frames <= 0) return;
+    for (int i = 0; i < frames; i++) { float v = fabsf(_l[i]); if (v > _peak) _peak = v; }
+    self.cb(self.ud, _l, _r, frames, rate);
+    if (++_nbuf % 500 == 1) {
+        RQLog(@"ses: %ld tampon, tepe %.4f", _nbuf, _peak);
+        _peak = 0;
+    }
 }
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     RQLog(@"ses akisi durdu: %@", error);
@@ -150,7 +181,8 @@ int mac_screen_permission(int ask) {
 
 static SCStream *g_stream; /* en düşük sürüm macOS 13: ScreenCaptureKit sesi her zaman var */
 static RQAudioOut *g_out;
-static dispatch_queue_t g_q;
+static RQScreenSink *g_sink;
+static dispatch_queue_t g_q, g_vq;
 
 void mac_sck_stop(void) {
     {
@@ -163,6 +195,7 @@ void mac_sck_stop(void) {
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
         g_stream = nil;
         g_out = nil;
+        g_sink = nil;
     }
 }
 
@@ -179,6 +212,7 @@ int mac_sck_start(RqAudioCb cb, void *ud) {
         asked = 1;
         /* asıl sınama ScreenCaptureKit'in kendisi: Ventura'da ön kontrol izin verilmişken de YOK diyebiliyor */
         if (!g_q) g_q = dispatch_queue_create("rq.audio", DISPATCH_QUEUE_SERIAL);
+        if (!g_vq) g_vq = dispatch_queue_create("rq.video", DISPATCH_QUEUE_SERIAL);
 
         __block SCShareableContent *content = nil;
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -196,7 +230,12 @@ int mac_sck_start(RqAudioCb cb, void *ud) {
         RQLog(@"ekranlar: %lu", (unsigned long)content.displays.count);
         if (!content || content.displays.count == 0) return 0;
 
-        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:content.displays[0] excludingWindows:@[]];
+        /* uygulama tabanlı süzgeç: ses, uygulama listesine göre toplanır (pencere tabanlı süzgeçte
+           Ventura'da ses gelmeyebiliyor). Hiçbir uygulama dışlanmaz = tüm sistem sesi */
+        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:content.displays[0]
+                                                     excludingApplications:@[]
+                                                          exceptingWindows:@[]];
+        RQLog(@"uygulamalar: %lu", (unsigned long)content.applications.count);
         SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
         cfg.capturesAudio = YES;
         cfg.excludesCurrentProcessAudio = YES;
@@ -220,7 +259,8 @@ int mac_sck_start(RqAudioCb cb, void *ud) {
         /* görüntü çıkışı da eklenir (yoksa macOS her karede uyarı yazar); kareler atılır */
         /* hata işaretçisi NULL verilmemeli: macOS 13 hata olunca NULL'a yazıp çöküyor */
         NSError *err2 = nil;
-        if (![s addStreamOutput:out type:SCStreamOutputTypeScreen sampleHandlerQueue:g_q error:&err2])
+        RQScreenSink *sink = [[RQScreenSink alloc] init];
+        if (![s addStreamOutput:sink type:SCStreamOutputTypeScreen sampleHandlerQueue:g_vq error:&err2])
             RQLog(@"addStreamOutput(screen): %@", err2);
 
         __block BOOL ok = NO;
@@ -237,6 +277,12 @@ int mac_sck_start(RqAudioCb cb, void *ud) {
         RQLog(@"ses akisi basladi");
         g_stream = s;
         g_out = out;
+        g_sink = sink;
+        /* 5 sn sonra durum: ses tamponu geliyor mu? */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), ^{
+          if (g_out == out)
+              RQLog(@"5 sn: ses tamponu %ld (kabul %ld), goruntu karesi %ld", out.nraw, out.nbuf_, sink.n);
+        });
         return 1;
     }
 }
