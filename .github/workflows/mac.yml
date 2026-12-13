@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: macos-15
@@ -22,6 +24,14 @@ jobs:
           sleep 2
           cat build/run.log
           ls -la "$HOME/Library/Application Support/RetroQualizer/" || true
+      - name: Sürüm sayfasına koy (Releases > RQ Mac)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete son --yes --cleanup-tag || true
+          gh release create son build/RQ.dmg --title "RQ Mac (son derleme)" --notes "Kurulum: README.md. Derleme ${{ github.run_number }}, $(date -u +%Y-%m-%d)" --target ${{ github.sha }}
+          gh release delete deneme --yes --cleanup-tag || true
+          if [ -f build/ekran.png ]; then gh release create deneme build/ekran.png build/run.log --prerelease --title "Bulut açılış denemesi" --notes "Derleme makinesinde 8 sn çalıştırma" --target ${{ github.sha }}; fi
       - uses: actions/upload-artifact@v4
         with:
           name: RQ-mac
