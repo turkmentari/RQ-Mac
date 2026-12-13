@@ -4,6 +4,7 @@
  * ====================================================================== */
 int mac_screen_permission(int ask);
 int mac_sck_failed(void);
+void mac_log(const char *msg);
 
 /* ---- katmanları ekrana sığdırıp karıştır (alfa ~%95, Windows'taki gibi) ---- */
 static void lx_blend_scaled(Buf *dst, const Buf *src, int dx, int dy, int dw, int dh, int alpha) {
@@ -561,6 +562,22 @@ int main(int argc, char **argv) {
         update_cursor();
         double t0 = now_s();
         render_frame();
+        { /* 5 sn'de bir kare süresi kaydı (gecikme incelemesi) */
+            static double lt, last, rsum, pmax;
+            static int nf;
+            double t1 = now_s();
+            if (last > 0 && t1 - last > pmax) pmax = t1 - last;
+            last = t1;
+            rsum += t1 - t0;
+            nf++;
+            if (t1 - lt > 5.0) {
+                char m[160];
+                snprintf(m, sizeof m, "ekran: %.0f fps, cizim ort %.1f ms, kare arasi en cok %.0f ms, FFT %d, vsync %d",
+                         nf / (t1 - lt), rsum / nf * 1000, pmax * 1000, g.sp[0]->fft_size, vsync);
+                if (lt > 0) mac_log(m);
+                lt = t1; rsum = 0; nf = 0; pmax = 0;
+            }
+        }
         /* ayar değiştiyse birkaç saniyede bir kaydet (Windows'ta çıkışta / Ctrl+S) */
         if (now_s() - save_t > 5.0) {
             save_t = now_s();

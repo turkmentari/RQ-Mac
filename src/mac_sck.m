@@ -40,6 +40,8 @@ static void RQLog(NSString *fmt, ...) {
     }
 }
 
+void mac_log(const char *msg) { RQLog(@"%s", msg); }
+
 typedef void (*RqAudioCb)(void *ud, const float *l, const float *r, int frames, int rate);
 
 /* ---- arayüz dili: sistemin tercih ettiği ilk dil ---- */
@@ -87,6 +89,8 @@ int mac_screen_permission(int ask) {
     int _cap;
     long _nbuf;
     float _peak;
+    double _lat_sum, _lat_max, _gap_max, _last_t;
+    long _lat_n;
 }
 - (long)nbuf_ {
     return _nbuf;
@@ -166,11 +170,29 @@ static inline float rq_sample(const void *p, long i, int isfloat, int bits) {
     if (bb) CFRelease(bb);
     free(abl);
     if (frames <= 0) return;
+    { /* gecikme ölçümü: tamponun son örneğinin zamanı ile şimdiki zaman arası */
+        CMTime pts = CMSampleBufferGetPresentationTimeStamp(sb);
+        CMTime now = CMClockGetTime(CMClockGetHostTimeClock());
+        double t = CMTimeGetSeconds(now);
+        if (CMTIME_IS_VALID(pts)) {
+            double lat = (t - CMTimeGetSeconds(pts)) * 1000.0 - frames * 1000.0 / (rate > 0 ? rate : 48000);
+            if (lat > -1000 && lat < 5000) {
+                _lat_sum += lat;
+                _lat_n++;
+                if (lat > _lat_max) _lat_max = lat;
+            }
+        }
+        if (_last_t > 0 && (t - _last_t) * 1000.0 > _gap_max) _gap_max = (t - _last_t) * 1000.0;
+        _last_t = t;
+    }
     for (int i = 0; i < frames; i++) { float v = fabsf(_l[i]); if (v > _peak) _peak = v; }
     self.cb(self.ud, _l, _r, frames, rate);
-    if (++_nbuf % 500 == 1) {
-        RQLog(@"ses: %ld tampon, tepe %.4f", _nbuf, _peak);
+    if (++_nbuf % 250 == 1) { /* ~5 sn'de bir */
+        RQLog(@"ses: %ld tampon (%d kare), tepe %.4f, gecikme ort %.0f ms / en cok %.0f ms, tampon arasi en cok %.0f ms",
+              _nbuf, frames, _peak, _lat_n ? _lat_sum / _lat_n : -1.0, _lat_max, _gap_max);
         _peak = 0;
+        _lat_sum = _lat_max = _gap_max = 0;
+        _lat_n = 0;
     }
 }
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
@@ -243,7 +265,7 @@ int mac_sck_start(RqAudioCb cb, void *ud) {
         cfg.channelCount = 2;
         cfg.width = 2; /* görüntü kullanılmıyor: olabildiğince küçük ve seyrek */
         cfg.height = 2;
-        cfg.minimumFrameInterval = CMTimeMake(1, 1);
+        cfg.minimumFrameInterval = CMTimeMake(1, 30); /* seyrek görüntü sesi de bekletebiliyor */
         cfg.queueDepth = 3;
         cfg.showsCursor = NO;
 

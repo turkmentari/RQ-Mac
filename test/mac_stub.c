@@ -21,3 +21,4 @@ static void *th(void *a) {
 }
 int mac_sck_start(RqAudioCb cb, void *ud) { if (!mac_screen_permission(1)) return 0; g_cb = cb; g_ud = ud; g_run = 1; pthread_create(&g_th, 0, th, 0); return 1; }
 void mac_sck_stop(void) { if (g_run) { g_run = 0; pthread_join(g_th, 0); } }
+void mac_log(const char *msg) { (void)msg; }
