@@ -801,6 +801,7 @@ typedef struct {
     int w_start[MAXB], w_count[MAXB];
     float *w[MAXB];
     float slope_oct[MAXB];
+    float bw_hz[MAXB];      /* bant genişliği (Hz): kısa FFT'nin yeterli olup olmadığına bakılır */
     float window[FFT_MAX];
     double amp_scale, enbw;
     /* FFT çalışma alanı */
@@ -909,6 +910,7 @@ static void spectrum_configure(Spectrum *sp, int sample_rate, int fft_size, int 
         sp->w_start[b] = k0;
         sp->w_count[b] = count;
         sp->slope_oct[b] = (float)log2(c[b] / 1000.0);
+        sp->bw_hz[b] = (float)(hi - lo);
     }
 }
 
@@ -5345,8 +5347,16 @@ static int compute_layout(int W, int H, PanelSpec *sp, double *zoom) {
     return 2;
 }
 
+/* çift çözünürlük: uzun FFT bası ayırır ama geç tepki verir (8192 = 170 ms pencere). Yeterince geniş
+   bantlar (orta / tiz) kısa FFT'den (2048 = 43 ms) okunur: barlar sese ~60 ms daha erken tepki verir */
+#define FAST_FFT 2048
+static Spectrum *g_spf[2];
 static void reconfigure(void) {
-    for (int c = 0; c < 2; c++) spectrum_configure(g.sp[c], (int)g_audio.sample_rate, effective_fft_size(&g.s), g.s.bands);
+    for (int c = 0; c < 2; c++) {
+        spectrum_configure(g.sp[c], (int)g_audio.sample_rate, effective_fft_size(&g.s), g.s.bands);
+        if (!g_spf[c]) g_spf[c] = (Spectrum *)calloc(1, sizeof(Spectrum));
+        spectrum_configure(g_spf[c], (int)g_audio.sample_rate, FAST_FFT, g.s.bands);
+    }
 }
 
 static void open_source(int kind, int announce) {
@@ -7231,6 +7241,14 @@ static void render_frame(void) {
         if (disp_gain != 1.0f)
             for (int i = 0; i < nfft; i++) g_samples[i] *= disp_gain;
         spectrum_process(g.sp[c], g_samples, s->gain_db, s->db_range, s->slope_db_per_oct, g_target);
+        if (nfft > FAST_FFT && g_spf[c] && g_spf[c]->n == n && g_spf[c]->fft_size == FAST_FFT) {
+            static float tf[MAXB];
+            Spectrum *f = g_spf[c];
+            spectrum_process(f, g_samples + (nfft - FAST_FFT), s->gain_db, s->db_range, s->slope_db_per_oct, tf);
+            double df = (double)f->sample_rate / FAST_FFT;
+            for (int b = 0; b < n; b++)
+                if (f->bw_hz[b] >= 5.0 * df) g_target[b] = tf[b]; /* bant en az 5 bin: kısa FFT doğru ölçer */
+        }
         for (int b = 0; b < n; b++) { /* EQ clip tahmini için gerçek bant seviyesi */
             float d = (float)(g_target[b] * s->db_range - s->slope_db_per_oct * g.sp[c]->slope_oct[b]);
             if (d > g.band_db[b]) g.band_db[b] = d;
