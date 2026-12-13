@@ -165,7 +165,10 @@ int mac_sck_start(RqAudioCb cb, void *ud) {
             return 0;
         }
         /* görüntü çıkışı da eklenir (yoksa macOS her karede uyarı yazar); kareler atılır */
-        [s addStreamOutput:out type:SCStreamOutputTypeScreen sampleHandlerQueue:g_q error:nil];
+        /* hata işaretçisi NULL verilmemeli: macOS 13 hata olunca NULL'a yazıp çöküyor */
+        NSError *err2 = nil;
+        if (![s addStreamOutput:out type:SCStreamOutputTypeScreen sampleHandlerQueue:g_q error:&err2])
+            NSLog(@"RQ: addStreamOutput(screen): %@", err2);
 
         __block BOOL ok = NO;
         dispatch_semaphore_t sem2 = dispatch_semaphore_create(0);
