@@ -12,7 +12,24 @@ jobs:
         run: sh build_mac.sh
       - name: Mimari kontrolü
         run: lipo -info build/RQ.app/Contents/MacOS/RQ
+      - name: Açılış denemesi (8 sn çalıştır, ekran görüntüsü al)
+        run: |
+          RQ_DEBUG=1 ./build/RQ.app/Contents/MacOS/RQ > build/run.log 2>&1 &
+          PID=$!
+          sleep 8
+          screencapture -x build/ekran.png || true
+          if kill -0 $PID 2>/dev/null; then echo "RQ calisiyor"; kill $PID; else echo "RQ KAPANDI"; cat build/run.log; exit 1; fi
+          sleep 2
+          cat build/run.log
+          ls -la "$HOME/Library/Application Support/RetroQualizer/" || true
       - uses: actions/upload-artifact@v4
         with:
           name: RQ-mac
           path: build/RQ.dmg
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deneme
+          path: |
+            build/ekran.png
+            build/run.log
