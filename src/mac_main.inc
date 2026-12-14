@@ -311,6 +311,11 @@ static void lx_mouse_move(int x, int y) {
 }
 static void lx_wheel(int x, int y, int dy) {
     int pi = lx_pop_at(x, y);
+    if (pi == 1 && dy && g_pick.active) { /* Görünüm: satır üstünde teker = - / + */
+        double sc = g_lx.pop_sc[1] > 0 ? g_lx.pop_sc[1] : 1;
+        if (picker_wheel((int)((x - g_lx.pop[1].left) / sc), (int)((y - g_lx.pop[1].top) / sc), dy)) picker_apply();
+        return;
+    }
     if (pi == 2 && dy) eq_mouse_event(WM_MOUSEWHEEL, (int)((x - g_lx.pop[2].left) / g_lx.pop_sc[2]),
                                       (int)((y - g_lx.pop[2].top) / g_lx.pop_sc[2]),
                                       lx_mk() | ((WPARAM)(uint16_t)(short)(dy > 0 ? 120 : -120) << 16));
@@ -559,17 +564,16 @@ int main(int argc, char **argv) {
             }
             case SDL_MOUSEWHEEL: {
                 g_lx.mouse_t = now_s();
-                if (g_lx.menu || lx_pop_at(g_lx.mx, g_lx.my) >= 0 || g.edit_layout) {
-                    lx_wheel(g_lx.mx, g_lx.my, e.wheel.y);
-                    break;
-                }
-                /* analizör üstünde teker = sistem sesi (çentik başına %2); trackpad küçük adımlarla birikir */
+                /* teker yukarı = artır (doğal kaydırma açıksa yön geri çevrilir); trackpad küçük adımlarla birikir */
                 static double acc;
                 double dy = e.wheel.preciseY;
                 if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) dy = -dy;
                 acc += dy;
                 double st = acc >= 1 ? floor(acc) : acc <= -1 ? ceil(acc) : 0;
-                if (st) { acc -= st; mac_vol_wheel(st); }
+                if (!st) break;
+                acc -= st;
+                if (g_lx.menu || lx_pop_at(g_lx.mx, g_lx.my) >= 0 || g.edit_layout) lx_wheel(g_lx.mx, g_lx.my, (int)st);
+                else mac_vol_wheel(st); /* analizör üstünde teker = sistem sesi (çentik başına %2) */
                 break;
             }
             case SDL_WINDOWEVENT:

@@ -46,7 +46,7 @@
 #define MAXFAV 12        /* en fazla favori renk */
 #define EQP_N 8          /* EQ preset yuvası */
 #define EQP_NAME 16
-#define CP_N 8           /* renk preset yuvası */
+#define CP_N 5           /* renk preset yuvası */
 
 static double clampd(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -75,7 +75,7 @@ static RGB3 cbright(RGB3 c, double k) {
     if (mx <= 0) return c;
     double full = 255.0 / mx; /* bu kata kadar ton korunur */
     if (k <= full) return cscale(c, k);
-    return cmix(cscale(c, full), WHITE, fmin(0.6, (k / full - 1) * 0.25));
+    return cmix(cscale(c, full), WHITE, fmin(0.55, (k / full - 1) * 0.3));
 }
 
 /* ======================================================================
@@ -2434,6 +2434,31 @@ static void panel_build(Scene *S, Panel *P, const Settings *s, const Theme *th, 
         }
     }
 
+    /* ince segmentlerde (1-3 px) parlaklık %100'ün üstündeyse segmentin hemen altına ve üstüne
+       yarı saydam ışık satırları: çekirdek ince kalır ama ışık miktarı artar (bir pikselin rengi
+       en parlak haline zaten ulaştığı için başka türlü daha parlak görünemez) */
+    if (sb > 1.0) {
+        double a = fmin(1.0, (sb - 1.0) / 2.0);
+        for (int i = 0; i < segs; i++) {
+            int ry = P->tops[i], rh = P->bottoms[i] - P->tops[i];
+            if (rh > 3) continue;
+            int up_free = i + 1 < segs ? ry - P->bottoms[i + 1] : ry; /* üstteki segmentle arası */
+            int dn_free = i > 0 ? P->tops[i - 1] - (ry + rh) : col_h - (ry + rh);
+            int nh = rh >= 2 ? 2 : 1; /* her yana en çok kaç satır */
+            RGB3 c = cbright(theme_color_at(th, (i + 0.5) / segs), sb);
+            RGB3 pc = cbright(s->el_custom[2] ? el_rgb(s, 2) : cmix(theme_color_at(th, (i + 0.5) / segs), WHITE, th->peak_whiten), sb);
+            for (int k = 1; k <= nh; k++) {
+                double f = a * (k == 1 ? 0.75 : 0.35);
+                Buf *bufs[4] = {&P->lit, &P->litr, &P->litw, &P->peakc};
+                RGB3 cols[4] = {cscale(c, f), cscale(RED, f), cscale(WH, f), cscale(pc, f)};
+                for (int q = 0; q < 4; q++) {
+                    if (up_free - k >= 1) fill_rect(bufs[q], 0, ry - k, bw, 1, px(cols[q]));
+                    if (dn_free - k >= 1) fill_rect(bufs[q], 0, ry + rh - 1 + k, bw, 1, px(cols[q]));
+                }
+            }
+        }
+    }
+
     /* parlama (bloom) */
     int m = (int)fmax(3, (int)(fmin(bw, pitch) * 0.7));
     P->glow_m = m;
@@ -3412,7 +3437,7 @@ static PickLayout picker_layout(void) {
     int save_w = text_size(g_pick_small, TR(L"YUVA SEÇ")).cx + 20;
     t = text_size(g_pick_small, TR(L"KAYDET")).cx + 20;
     if (t > save_w) save_w = t;
-    int pgap = 6, min_slot = 64;
+    int pgap = 8, min_slot = 110;
     int pre_w = pad + save_w + 12 + CP_N * min_slot + (CP_N - 1) * pgap + pad;
     int pw = colx + cbw + pad;
     if (rows_w > pw) pw = rows_w;
@@ -3857,6 +3882,34 @@ static int picker_hit(int x, int y) {
 static void menu_preview(void);
 static void menu_preview_tick(void);
 #endif
+/* satır değişince: o satırın adı ve yeni değeri */
+static void prow_feedback(int r) {
+    wchar_t v[40];
+    prow_text(r, v, 40);
+    /* etiket boyu / parlaklığı: bilgi yazısı başlıkların yerine çıkıp onları gizlerdi, değişim görünmezdi */
+    if (r == PR_LABEL || r == PR_LABBR) g.osd_until = 0;
+    else osd(L"%ls  %ls", TR(PR_NAMES[r]), v);
+#ifdef _WIN32
+    if (r == PR_MENU) menu_preview();
+#endif
+}
+
+/* satırın (yazı, -, değer, +) üstünde fare tekeri: adım adım değiştirir; renkler yeniden uygulanacaksa 1 */
+static int picker_wheel(int x, int y, int steps) {
+    PickLayout L = picker_layout();
+    for (int r = 0; r < PR_N; r++) {
+        RECT a = L.rows[r][0];
+        a.right = L.rows[r][3].right;
+        a.top -= 3; a.bottom += 3; /* satır arası boşluk da sayılsın */
+        POINT p = {x, y};
+        if (!PtInRect(&a, p)) continue;
+        for (int i = 0; i < abs(steps); i++) prow_change(r, steps > 0 ? 1 : -1);
+        prow_feedback(r);
+        return r == PR_FRAME;
+    }
+    return 0;
+}
+
 static int picker_mouse(UINT type, int x, int y, int shift) {
     PickLayout L = picker_layout();
     POINT p = {x, y};
@@ -3882,14 +3935,7 @@ static int picker_mouse(UINT type, int x, int y, int shift) {
                 int op = PtInRect(&L.rows[r][1], p) ? -1 : PtInRect(&L.rows[r][3], p) ? 1 : PtInRect(&L.rows[r][2], p) ? 0 : 9;
                 if (op == 9) continue;
                 prow_change(r, op);
-                wchar_t v[40];
-                prow_text(r, v, 40);
-                /* etiket boyu / parlaklığı: bilgi yazısı başlıkların yerine çıkıp onları gizlerdi, değişim görünmezdi */
-                if (r == PR_LABEL || r == PR_LABBR) g.osd_until = 0;
-                else osd(L"%ls  %ls", TR(PR_NAMES[r]), v);
-#ifdef _WIN32
-                if (r == PR_MENU) menu_preview();
-#endif
+                prow_feedback(r);
                 return r == PR_FRAME; /* çerçeve: renkler yeniden uygulanır */
             }
             if (PtInRect(&L.psave, p)) {
