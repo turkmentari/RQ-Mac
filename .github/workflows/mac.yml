@@ -27,6 +27,8 @@ jobs:
           ls -la "$HOME/Library/Application Support/RetroQualizer/" || true
       - name: Görünüm ekranı denemesi
         run: |
+          mkdir -p "$HOME/Library/Application Support/RetroQualizer"
+          echo '{"language": 0, "stereo": true}' > "$HOME/Library/Application Support/RetroQualizer/settings.json"
           RQ_TEST_KEYS=T ./build/RQ.app/Contents/MacOS/RQ > build/run2.log 2>&1 &
           PID=$!
           sleep 6
