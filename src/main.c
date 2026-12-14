@@ -2096,6 +2096,7 @@ static const wchar_t *const I18N[][4] = {
     {L"YERLESIM KAYDEDILDI", L"LAYOUT SAVED", L"LAYOUT GESPEICHERT", L"РАСКЛАДКА СОХРАНЕНА"},
     {L"YERLEŞİM: sürükle = taşı   kenar/köşe = boyut   Y / Enter = bitir   Del = otomatik", L"LAYOUT: drag = move   edge/corner = size   Y / Enter = done   Del = automatic", L"LAYOUT: ziehen = verschieben   Rand/Ecke = Größe   Y / Enter = fertig   Entf = automatisch", L"РАСКЛАДКА: тянуть = перенос   край/угол = размер   Y / Enter = готово   Del = авто"},
     {L"YUKSEKLIK %%%d", L"HEIGHT %%%d", L"HÖHE %%%d", L"ВЫСОТА %%%d"},
+    {L"YÜKSEKLİK", L"HEIGHT", L"HÖHE", L"ВЫСОТА"},
     {L"YUVA SEÇ", L"PICK SLOT", L"PLATZ WÄHLEN", L"ВЫБЕРИТЕ"},
     {L"ÇERÇEVE YOK", L"NO FRAME", L"KEIN RAHMEN", L"БЕЗ РАМКИ"},
     {L"DİL: TÜRKÇE", L"LANGUAGE: ENGLISH", L"SPRACHE: DEUTSCH", L"ЯЗЫК: РУССКИЙ"},
@@ -3327,10 +3328,10 @@ static void build_wheel(int R) {
 }
 
 /* renklerin altındaki ayar satırları (iki sütun): yazı, -, değer, + */
-enum { PR_FRAME, PR_MENU, PR_LABEL, PR_LABBR, PR_NUM, PR_SEGS, PR_SEGGAP, PR_SEGPX, PR_SEGBR, PR_BARW, PR_PEAK, PR_GAP, PR_FALL, PR_GAIN, PR_GHOST, PR_N };
+enum { PR_FRAME, PR_MENU, PR_LABEL, PR_LABBR, PR_NUM, PR_SEGS, PR_SEGGAP, PR_SEGPX, PR_SEGBR, PR_HEIGHT, PR_BARW, PR_PEAK, PR_GAP, PR_FALL, PR_GAIN, PR_GHOST, PR_N };
 #define PR_LEFT 8 /* sol sütundaki satır sayısı */
 static const wchar_t *PR_NAMES[PR_N] = {L"ÇERÇEVE KALINLIĞI", L"MENÜ BOYUTU", L"ETİKET BOYUTU", L"ETİKET PARLAKLIĞI", L"FREKANS/dB BOYUTU",
-                                        L"SEGMENT SAYISI", L"SEGMENT ARALIĞI", L"SEGMENT KALINLIĞI", L"SEGMENT PARLAKLIĞI", L"BAR GENİŞLİĞİ", L"PEAK HOLD SÜRESİ",
+                                        L"SEGMENT SAYISI", L"SEGMENT ARALIĞI", L"SEGMENT KALINLIĞI", L"SEGMENT PARLAKLIĞI", L"YÜKSEKLİK", L"BAR GENİŞLİĞİ", L"PEAK HOLD SÜRESİ",
                                         L"BARLAR ARASI BOŞLUK", L"BAR DÜŞÜŞ HIZI", L"KAZANÇ", L"GHOST SEGMENT"};
 
 /* satırın değer yazısı */
@@ -3346,6 +3347,7 @@ static void prow_text(int r, wchar_t *t, int n) {
     case PR_NUM: _snwprintf(t, n, L"%%%.0f", s->num_scale * 100); break;
     case PR_LABBR: _snwprintf(t, n, L"%%%.0f", s->lab_bright * 100); break;
     case PR_SEGBR: _snwprintf(t, n, L"%%%.0f", s->seg_bright * 100); break;
+    case PR_HEIGHT: _snwprintf(t, n, L"%%%d", (int)(s->height_scale * 100 + 1e-6)); break;
     case PR_SEGS: _snwprintf(t, n, L"%d", s->segments); break;
     case PR_SEGGAP:
         if (s->seg_px > 0) wcsncpy(t, TR(L"OTO"), n); /* kalınlık sabitken boşluk ondan çıkar */
@@ -3374,6 +3376,7 @@ static void prow_change(int r, int d) {
     case PR_MENU: s->menu_scale = d ? round(clampd(s->menu_scale + 0.1 * d, 0.7, 2.0) * 10) / 10 : 1.0; break;
     case PR_LABEL: s->label_scale = d ? round(clampd(s->label_scale + d * 0.03, 0.5, 3.0) * 100) / 100 : 1.0; break;
     case PR_LABBR: s->lab_bright = d ? round(clampd(s->lab_bright + d * 0.05, 0.2, 3.0) * 100) / 100 : 1.0; break;
+    case PR_HEIGHT: s->height_scale = d ? round(clampd(s->height_scale + d * 0.04, 0.15, 1.0) * 100) / 100 : df.height_scale; break;
     case PR_SEGBR: s->seg_bright = d ? round(clampd(s->seg_bright + d * 0.05, 0.2, 3.0) * 100) / 100 : 1.0; break;
     case PR_NUM: s->num_scale = d ? round(clampd(s->num_scale + d * 0.03, 0.5, 3.0) * 100) / 100 : 1.0; break;
     case PR_SEGS: s->segments = d ? clampi(s->segments + d, 6, MAXSEG) : df.segments; break;
