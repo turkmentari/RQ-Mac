@@ -27,7 +27,7 @@ run() { # ad uygulama tam_ekran ek_ortam
     local a=$(secs $pid)
     sleep 20
     local b=$(secs $pid)
-    [ "$fs" = true ] && screencapture -x "build/bench_${name// /_}.png" 2>/dev/null
+    [ "$fs" = true ] && screencapture -x "build/bench_$(echo "$name" | tr -dc "a-z")_.png" 2>/dev/null
     kill $pid; wait $pid 2>/dev/null
     local cpu=$(awk -v a="$a" -v b="$b" 'BEGIN { printf "%.1f", (b - a) / 20 * 100 }')
     local fr=$(grep "ekran:" "$LOG" | tail -1 | sed 's/.*ekran: //')

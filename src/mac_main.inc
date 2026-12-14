@@ -229,8 +229,13 @@ static int lx_present(int full) {
             }
         }
         had_overlay = 0;
-        if (!up && lastn == g_gbn && last_gen == g_gpu_scene_gen && !memcmp(last, g_gb, sizeof(GBlit) * (size_t)g_gbn))
-            return 0;
+        /* görüntü yarım saniyedir hiç değişmiyorsa (sessizlik) ekrana basma: döngü bekler. Müzik çalarken
+           aynı kalan tek tük kareler yine basılır, yoksa dikey senkron ritmi bozulup akıcılık düşer */
+        static int same;
+        if (!up && lastn == g_gbn && last_gen == g_gpu_scene_gen && !memcmp(last, g_gb, sizeof(GBlit) * (size_t)g_gbn)) {
+            if (++same >= 30) return 0;
+        } else
+            same = 0;
         memcpy(last, g_gb, sizeof(GBlit) * (size_t)g_gbn);
         lastn = g_gbn;
         last_gen = g_gpu_scene_gen;
