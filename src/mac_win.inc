@@ -28,7 +28,8 @@ typedef struct {
     double fs_t;          /* son tam ekran geçişi: geçiş sırasındaki boyutlar pencere boyutu sayılmaz */
 } LxState;
 static LxState g_lx = {.cap = -1, .menu_hot = -1, .cursor_shown = -1};
-static void lx_present(int full);
+static int lx_present(int full);
+static int g_presented = 1; /* son kare ekrana basıldı mı (basılmadıysa döngü kendisi bekler) */
 
 static int frameless(void) { return g.hide_titlebar && !g.fullscreen; }
 

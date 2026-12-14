@@ -12,7 +12,7 @@ static void *th(void *a) {
     (void)a; float L[480], R[480]; double ph[6] = {0}; const double f[6] = {60, 250, 1000, 3000, 8000, 14000};
     while (g_run) {
         for (int i = 0; i < 480; i++) {
-            double s = 0; for (int k = 0; k < 6; k++) { ph[k] += 2 * M_PI * f[k] / 48000; s += 0.12 * sin(ph[k]); }
+            double s = 0; static double t; t += 1.0 / 48000; for (int k = 0; k < 6; k++) { ph[k] += 2 * M_PI * f[k] / 48000; double env = 0.5 + 0.5 * sin(2 * M_PI * t * (0.7 + 0.53 * k) + k); s += 0.12 * env * env * sin(ph[k]); }
             L[i] = (float)s; R[i] = (float)(s * 0.5);
         }
         g_cb(g_ud, L, R, 480, 48000); usleep(10000);

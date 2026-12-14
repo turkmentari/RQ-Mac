@@ -147,11 +147,96 @@ static void lx_flip(void) {
     }
 }
 
-static void lx_present(int full) {
+/* ekran kartı yolu: segment tamponlarının dokuları (sahne değişince yeniden yüklenir) */
+typedef struct { const Buf *b; SDL_Texture *t; int w, h, gen; } GTex;
+static GTex g_gtex[16];
+static SDL_Texture *gpu_tex(const Buf *b) {
+    SDL_Renderer *ren = g_lx.o[0].ren;
+    GTex *e = NULL;
+    for (int i = 0; i < 16; i++)
+        if (g_gtex[i].b == b) { e = &g_gtex[i]; break; }
+    if (!e)
+        for (int i = 0; i < 16; i++)
+            if (!g_gtex[i].b) { e = &g_gtex[i]; break; }
+    if (!e) return NULL;
+    if (!e->t || e->w != b->w || e->h != b->h) {
+        if (e->t) SDL_DestroyTexture(e->t);
+        e->t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, b->w, b->h);
+        e->w = b->w;
+        e->h = b->h;
+        e->gen = -1;
+    }
+    e->b = b;
+    if (e->t && e->gen != g_gpu_scene_gen) {
+        /* tamponların alfa baytı 0: toplamalı (ADD) karışımda görünsün diye tam opak yüklenir */
+        size_t n = (size_t)b->w * b->h;
+        uint32_t *tmp = (uint32_t *)malloc(n * 4);
+        if (tmp) {
+            for (size_t i = 0; i < n; i++) tmp[i] = b->p[i] | 0xFF000000u;
+            SDL_UpdateTexture(e->t, NULL, tmp, b->w * 4);
+            free(tmp);
+        }
+        e->gen = g_gpu_scene_gen;
+    }
+    return e->t;
+}
+static void gpu_tex_reset(void) { /* renderer yeniden kurulunca */
+    for (int i = 0; i < 16; i++) {
+        if (g_gtex[i].t) SDL_DestroyTexture(g_gtex[i].t);
+        memset(&g_gtex[i], 0, sizeof g_gtex[i]);
+    }
+}
+static void lx_flip_gpu(void) {
+    LxOut *o = &g_lx.o[0];
+    SDL_RenderClear(o->ren);
+    SDL_RenderCopy(o->ren, o->tex, NULL, NULL);
+    double kx = (double)o->pw / (o->w > 0 ? o->w : 1), ky = (double)o->ph / (o->h > 0 ? o->h : 1);
+    for (int i = 0; i < g_gbn; i++) {
+        const GBlit *b = &g_gb[i];
+        SDL_Texture *t = gpu_tex(b->src);
+        if (!t) continue;
+        SDL_SetTextureBlendMode(t, b->add ? SDL_BLENDMODE_ADD : SDL_BLENDMODE_NONE);
+        int sw = b->w, sh = b->h;
+        if (b->sx + sw > b->src->w) sw = b->src->w - b->sx;
+        if (b->sy + sh > b->src->h) sh = b->src->h - b->sy;
+        if (sw <= 0 || sh <= 0) continue;
+        SDL_Rect sr = {b->sx, b->sy, sw, sh};
+        SDL_Rect dr = {(int)lround(b->dx * kx), (int)lround(b->dy * ky), (int)lround(sw * kx), (int)lround(sh * ky)};
+        SDL_RenderCopy(o->ren, t, &sr, &dr);
+    }
+    SDL_RenderPresent(o->ren);
+}
+
+/* 1: ekrana basıldı, 0: hiçbir şey değişmedi (sessizlikte boşa çizim yok) */
+static int lx_present(int full) {
     /* katman yoksa analizör tamponu doğrudan, yalnızca değişen alanlarıyla gönderilir
        (zayıf kartlarda, ör. Pi Zero 2 W, bellek trafiğini birkaç kat azaltır) */
     static int had_overlay = 1;
     int overlay = g_lx.menu || g_helpw.hwnd || g_pickw.hwnd || g_eqw.hwnd;
+    if (!overlay && g_gpu_frame) {
+        static GBlit last[sizeof g_gb / sizeof g_gb[0]];
+        static int lastn = -1, last_gen = -1;
+        for (int i = 0; i < 3; i++) SetRectEmpty(&g_lx.pop[i]);
+        int up = 0;
+        if (full || had_overlay || g_gpu_upfull || g_sc.rebuilt) {
+            lx_upload(&g.scr.b, 0, 0, g.scr.b.w, g.scr.b.h);
+            up = 1;
+        } else {
+            for (int i = 0; i < g_gpu_upn; i++) {
+                RECT d = g_gpu_up[i];
+                lx_upload(&g.scr.b, d.left, d.top, d.right - d.left, d.bottom - d.top);
+                up = 1;
+            }
+        }
+        had_overlay = 0;
+        if (!up && lastn == g_gbn && last_gen == g_gpu_scene_gen && !memcmp(last, g_gb, sizeof(GBlit) * (size_t)g_gbn))
+            return 0;
+        memcpy(last, g_gb, sizeof(GBlit) * (size_t)g_gbn);
+        lastn = g_gbn;
+        last_gen = g_gpu_scene_gen;
+        lx_flip_gpu();
+        return 1;
+    }
     if (!overlay) {
         for (int i = 0; i < 3; i++) SetRectEmpty(&g_lx.pop[i]);
         if (full || had_overlay || g_sc.rebuilt) {
@@ -164,7 +249,7 @@ static void lx_present(int full) {
         }
         had_overlay = 0;
         lx_flip();
-        return;
+        return 1;
     }
     had_overlay = 1;
     Buf *o = &g_lx.out;
@@ -194,6 +279,7 @@ static void lx_present(int full) {
     if (g_lx.menu) lx_menu_draw(o);
     lx_upload(o, 0, 0, o->w, o->h);
     lx_flip();
+    return 1;
 }
 
 /* ---- fare ---- */
@@ -583,6 +669,11 @@ int main(int argc, char **argv) {
                 else mac_vol_wheel(st); /* analizör üstünde teker = sistem sesi (çentik başına %2) */
                 break;
             }
+            case SDL_RENDER_DEVICE_RESET:
+            case SDL_RENDER_TARGETS_RESET:
+                gpu_tex_reset();
+                g.force_full = 1;
+                break;
             case SDL_WINDOWEVENT:
                 if (e.window.event == SDL_WINDOWEVENT_CLOSE) { request_quit(); break; }
                 if (e.window.event == SDL_WINDOWEVENT_MOVED) remember_windowed();
@@ -625,7 +716,7 @@ int main(int argc, char **argv) {
         }
         /* dikey senkron yoksa (ya da fps ayarı düşükse) bekle */
         double period = 1.0 / g.s.fps, used = now_s() - t0;
-        if ((!vsync || g.s.fps < 55) && used < period) SDL_Delay((Uint32)((period - used) * 1000));
+        if ((!vsync || g.s.fps < 55 || !g_presented) && used < period) SDL_Delay((Uint32)((period - used) * 1000));
     }
     audio_stop(&g_audio);
     SDL_Quit();

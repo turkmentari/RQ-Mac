@@ -2725,6 +2725,25 @@ static void mtx_mute(int pi, int cols, int segs) {
     g_mtx_on[pi] = mtx_fit(g_mtx[pi], cols, segs, w, nw, 1);
 }
 
+/* ekran kartı yolu (Mac): katman yokken barlar tuvale çizilmez; hazır segment tamponları ekran kartına
+   bir kez yüklenir ve her karede yalnızca hangi parçanın nereye konacağı listesi verilir (g_gb).
+   İşlemci her karede milyonlarca pikseli kopyalamaz; tuval yalnızca değişen yazılar için güncellenir. */
+typedef struct { const Buf *src; int sx, sy, w, h, dx, dy, add; } GBlit;
+static GBlit g_gb[2 * MAXB * 4 + 8];
+static int g_gbn;
+static int g_gpu_allow;     /* kabuk: ekran kartı yolu kullanılabilir (katman/menü yok) */
+static int g_gpu_frame;     /* bu kare ekran kartı yoluyla çizildi */
+static int g_gpu_scene_gen; /* sahne yeniden kurulunca artar: dokular yeniden yüklenir */
+static RECT g_gpu_up[2];    /* bu karede tuvalden yüklenecek küçük alanlar (göstergeler) */
+static int g_gpu_upn, g_gpu_upfull;
+static void gb_add(const Buf *src, int sx, int sy, int w, int h, int dx, int dy, int add) {
+    if (w <= 0 || h <= 0 || g_gbn >= (int)(sizeof g_gb / sizeof g_gb[0])) return;
+    GBlit *b = &g_gb[g_gbn++];
+    b->src = src; b->sx = sx; b->sy = sy; b->w = w; b->h = h; b->dx = dx; b->dy = dy; b->add = add;
+}
+/* göstergelerin son çizilen durumu: değişmediyse yeniden çizilmez */
+static struct { int source, peak_mode, signal, stereo, valid; wchar_t info[200]; uint32_t col; } g_ann_last;
+
 static void scene_draw(Scene *S, Dib *scr, const Settings *s, const Theme *th, int n, wchar_t (*labels)[12], int np,
                        const PanelSpec *specs, float *const *levels, float *const *peaks, const Status *st,
                        double zoom, int reserve_labels, int show_labels, int sample_rate, int full) {
@@ -2828,9 +2847,22 @@ static void scene_draw(Scene *S, Dib *scr, const Settings *s, const Theme *th, i
     }
 
     GdiFlush();
+    int gpu = g_gpu_allow && !g_mtx_on[0] && !g_mtx_on[1];
+    static int prev_gpu;
+    if (gpu && !prev_gpu) full = 1; /* tuvalde önceki karelerin barları kalmasın */
+    prev_gpu = gpu;
+    g_gpu_frame = gpu;
+    g_gbn = 0;
+    g_gpu_upn = 0;
+    g_gpu_upfull = 0;
+    if (S->rebuilt) g_gpu_scene_gen++;
     if (full || S->rebuilt) {
         memcpy(scr->b.p, S->bg.b.p, (size_t)scr->b.w * scr->b.h * 4);
         S->rebuilt = 1;
+        g_gpu_upfull = 1;
+        g_ann_last.valid = 0;
+    } else if (gpu) {
+        /* tuvalde barlar yok: yalnız göstergeler değiştiyse onların alanı yenilenir (aşağıda) */
     } else {
         /* yalnızca değişen alanı arka plandan geri yükle (4K tam ekranda büyük kazanç) */
         for (int pi = 0; pi < S->np; pi++) {
@@ -2847,6 +2879,29 @@ static void scene_draw(Scene *S, Dib *scr, const Settings *s, const Theme *th, i
     for (int pi = 0; pi < S->np; pi++) {
         Panel *P = &S->p[pi];
         const float *lv = levels[pi], *pk = peaks ? peaks[pi] : NULL;
+        if (gpu) { /* ekran kartı: yalnız liste */
+            int col_h = P->col_h, y0 = P->y0, bw = P->bw, m = P->glow_m;
+            int nn = n < P->n ? n : P->n;
+            for (int i = 0; i < nn; i++) {
+                int x = P->xs[i];
+                int kk = (int)(lv[i] * segs + 1e-6);
+                if (kk > 0) {
+                    int yt = P->tops[(kk < segs ? kk : segs) - 1];
+                    if (S->has_glow) gb_add(&P->glow, 0, yt, bw + 2 * m, col_h - yt + 2 * m, x - m, y0 + yt - m, 1);
+                    gb_add(&P->lit, 0, yt, bw, col_h - yt, x, y0 + yt, 0);
+                }
+                if (pk) {
+                    int j = (int)ceil(pk[i] * segs - 1e-6) - 1;
+                    if (j >= 0) {
+                        if (j > segs - 1) j = segs - 1;
+                        int t = P->tops[j], b = P->bottoms[j];
+                        if (S->has_glow) gb_add(&P->glow, 0, t, bw + 2 * m, b - t + 2 * m, x - m, y0 + t - m, 1);
+                        gb_add(&P->peakc, 0, t, bw, b - t, x, y0 + t, 0);
+                    }
+                }
+            }
+            continue;
+        }
         int col_h = P->col_h, y0 = P->y0, bw = P->bw, m = P->glow_m;
         int nn = n < P->n ? n : P->n;
         if (g_mtx_on[pi]) { /* LED matris yazısı: spektrum yerine yazının segmentleri yanar */
@@ -2881,8 +2936,38 @@ static void scene_draw(Scene *S, Dib *scr, const Settings *s, const Theme *th, i
             }
         }
     }
-    for (int pi = 0; pi < S->np; pi++)
-        if (show_labels && S->p[pi].spec.ann && S->p[pi].n > 0) draw_annunciators(S, &S->p[pi], scr->dc, label_draw_color(s, th), st);
+    RGB3 lc = label_draw_color(s, th);
+    uint32_t lcu = px(lc);
+    int ann_same = g_ann_last.valid && g_ann_last.source == st->source && g_ann_last.peak_mode == st->peak_mode &&
+                   g_ann_last.signal == st->signal && g_ann_last.stereo == st->stereo && g_ann_last.col == lcu &&
+                   !wcscmp(g_ann_last.info, st->info);
+    for (int pi = 0; pi < S->np; pi++) {
+        Panel *P = &S->p[pi];
+        if (!(show_labels && P->spec.ann && P->n > 0)) continue;
+        if (gpu && !g_gpu_upfull) {
+            if (ann_same) continue; /* değişmedi: dokuda duruyor */
+            /* gösterge alanını arka plandan geri yükle, yeniden çiz, yalnız o alanı yükle */
+            RECT a = {P->spec.vp.left, P->title_y - 2, P->xs[P->n - 1] + P->bw + P->fo + 2,
+                      P->title_y + line_h(S->font) + line_h(S->small) + 3};
+            if (a.bottom > P->box_top - 1) a.bottom = P->box_top - 1;
+            if (a.left < 0) a.left = 0;
+            if (a.top < 0) a.top = 0;
+            if (a.right > scr->b.w) a.right = scr->b.w;
+            if (a.bottom > scr->b.h) a.bottom = scr->b.h;
+            if (a.right <= a.left || a.bottom <= a.top) continue;
+            for (int y = a.top; y < a.bottom; y++) {
+                size_t off = (size_t)y * scr->b.w + a.left;
+                memcpy(scr->b.p + off, S->bg.b.p + off, (size_t)(a.right - a.left) * 4);
+            }
+            if (g_gpu_upn < 2) g_gpu_up[g_gpu_upn++] = a;
+        }
+        draw_annunciators(S, P, scr->dc, lc, st);
+    }
+    g_ann_last.valid = 1;
+    g_ann_last.source = st->source; g_ann_last.peak_mode = st->peak_mode;
+    g_ann_last.signal = st->signal; g_ann_last.stereo = st->stereo; g_ann_last.col = lcu;
+    wcsncpy(g_ann_last.info, st->info, 199);
+    g_ann_last.info[199] = 0;
 }
 
 static void draw_osd(Dib *scr, const wchar_t *text, double alpha, const Theme *th) {
@@ -7457,6 +7542,12 @@ static void render_frame(void) {
 #endif
     float *lv[2] = {g_level[0], g_level[1]};
     float *pk[2] = {g_peak_pos[0], g_peak_pos[1]};
+#ifdef RQ_MAC
+    /* ekran kartı yolu: tuvale katman (bilgi yazısı, menü, açılır ekran, FPS...) çizilmeyecekse */
+    static int no_gpu = -1;
+    if (no_gpu < 0) no_gpu = getenv("RQ_NO_GPU") != NULL;
+    g_gpu_allow = !no_gpu && !overlay && !g_lx.menu && !g_helpw.hwnd && !g_pickw.hwnd && !g_eqw.hwnd;
+#endif
     scene_draw(&g_sc, &g.scr, s, th, n, g.sp[0]->labels, np, specs, lv, show_peaks ? pk : NULL, &st, zoom, reserve,
                show_labels, g.sp[0]->sample_rate, full);
     full |= g_sc.rebuilt;
@@ -7535,7 +7626,9 @@ static void render_frame(void) {
         eq_draw(&g_eqw.dib, th, accent);
         popwin_present(&g_eqw);
     }
-#ifndef _WIN32
+#ifdef RQ_MAC
+    g_presented = lx_present(full);
+#elif !defined(_WIN32)
     lx_present(full);
 #endif
     if (g.eq_pending > 0 && now_s() >= g.eq_pending) eq_write();

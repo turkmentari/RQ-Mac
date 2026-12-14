@@ -10,6 +10,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Derle (RQ.app + RQ.dmg)
         run: sh build_mac.sh
       - name: Mimari kontrolü
@@ -34,6 +36,8 @@ jobs:
           sleep 6
           screencapture -x build/gorunum.png || true
           kill $PID || true
+      - name: CPU karşılaştırması (eski / yeni)
+        run: bash bench_mac.sh 87db9cd || true
       - name: Sürüm sayfasına koy (Releases > RQ Mac)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,7 +45,7 @@ jobs:
           gh release delete son --yes --cleanup-tag || true
           gh release create son build/RQ.dmg --title "RQ Mac (son derleme)" --notes "Kurulum: README.md. Derleme ${{ github.run_number }}, $(date -u +%Y-%m-%d)" --target ${{ github.sha }}
           gh release delete deneme --yes --cleanup-tag || true
-          if [ -f build/ekran.png ]; then gh release create deneme build/ekran.png build/run.log $(ls build/gorunum.png 2>/dev/null) --prerelease --title "Bulut açılış denemesi" --notes "Derleme makinesinde 8 sn çalıştırma" --target ${{ github.sha }}; fi
+          if [ -f build/ekran.png ]; then gh release create deneme build/ekran.png build/run.log $(ls build/gorunum.png build/bench.txt build/bench_*.png 2>/dev/null) --prerelease --title "Bulut açılış denemesi" --notes "Derleme makinesinde 8 sn çalıştırma" --target ${{ github.sha }}; fi
       - uses: actions/upload-artifact@v4
         with:
           name: RQ-mac

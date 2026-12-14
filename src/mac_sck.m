@@ -226,7 +226,48 @@ int mac_sck_failed(void) {
     return g_out ? g_out.failed : 0;
 }
 
+/* ölçüm: RQ_FAKE_AUDIO=1 ise gerçek yakalama yerine 48 kHz'de, 20 ms'de bir, genliği değişen
+   altı tonluk deneme sesi (bulutta eski/yeni sürüm CPU karşılaştırması aynı sesle yapılsın diye) */
+#include <pthread.h>
+#include <unistd.h>
+static RqAudioCb g_fcb;
+static void *g_fud;
+static void *rq_fake_th(void *a) {
+    (void)a;
+    static float L[960], R[960];
+    double ph[6] = {0}, t = 0;
+    const double f[6] = {60, 250, 1000, 3000, 8000, 14000};
+    for (;;) {
+        for (int i = 0; i < 960; i++) {
+            double v = 0;
+            t += 1.0 / 48000;
+            for (int k = 0; k < 6; k++) {
+                ph[k] += 2 * M_PI * f[k] / 48000;
+                double env = 0.5 + 0.5 * sin(2 * M_PI * t * (0.7 + 0.53 * k) + k);
+                v += 0.12 * env * env * sin(ph[k]);
+            }
+            L[i] = (float)v;
+            R[i] = (float)(v * 0.6);
+        }
+        g_fcb(g_fud, L, R, 960, 48000);
+        usleep(20000);
+    }
+    return NULL;
+}
+
 int mac_sck_start(RqAudioCb cb, void *ud) {
+    if (getenv("RQ_FAKE_AUDIO")) {
+        static int started;
+        if (!started) {
+            started = 1;
+            g_fcb = cb;
+            g_fud = ud;
+            pthread_t th;
+            pthread_create(&th, NULL, rq_fake_th, NULL);
+            RQLog(@"deneme sesi (RQ_FAKE_AUDIO)");
+        }
+        return 1;
+    }
     {
         mac_sck_stop();
         static int asked;
