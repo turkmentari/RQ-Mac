@@ -472,6 +472,9 @@ static void mac_audio_tick(void) {
 
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
+    /* macOS'ta "C" yerelinde swprintf Türkçe harfte (Ç, İ, Ş...) hata verip yazıyı boş/eski bırakıyor:
+       Görünüm başlığı kutucuk çıkıyordu, bilgi yazısı önceki mesajda kalıyordu. UTF-8 karakter yereli. */
+    if (!setlocale(LC_CTYPE, "UTF-8") && !setlocale(LC_CTYPE, "en_US.UTF-8")) setlocale(LC_CTYPE, "C.UTF-8");
     SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0"); /* F11: anında tam ekran (Spaces animasyonu yok) */
     SDL_SetHint(SDL_HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "1");
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
@@ -499,6 +502,10 @@ int main(int argc, char **argv) {
     SDL_StartTextInput();
 
     mac_audio_start(); /* her açılışta sistem sesi (Windows'taki kural) */
+    { /* bulut denemesi: RQ_TEST_KEYS=T gibi tuşlar açılışta basılır (ör. Görünüm açık ekran görüntüsü) */
+        const char *tk = getenv("RQ_TEST_KEYS");
+        for (; tk && *tk; tk++) handle_key(*tk >= 'a' && *tk <= 'z' ? *tk - 32 : *tk);
+    }
     if (g.s.start_fullscreen) set_fullscreen(1);
     g.last_frame = now_s();
 

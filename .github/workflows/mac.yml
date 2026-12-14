@@ -25,6 +25,13 @@ jobs:
           cat build/run.log
           cat ~/Library/Logs/RQ.log || true
           ls -la "$HOME/Library/Application Support/RetroQualizer/" || true
+      - name: Görünüm ekranı denemesi
+        run: |
+          RQ_TEST_KEYS=T ./build/RQ.app/Contents/MacOS/RQ > build/run2.log 2>&1 &
+          PID=$!
+          sleep 6
+          screencapture -x build/gorunum.png || true
+          kill $PID || true
       - name: Sürüm sayfasına koy (Releases > RQ Mac)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -32,7 +39,7 @@ jobs:
           gh release delete son --yes --cleanup-tag || true
           gh release create son build/RQ.dmg --title "RQ Mac (son derleme)" --notes "Kurulum: README.md. Derleme ${{ github.run_number }}, $(date -u +%Y-%m-%d)" --target ${{ github.sha }}
           gh release delete deneme --yes --cleanup-tag || true
-          if [ -f build/ekran.png ]; then gh release create deneme build/ekran.png build/run.log --prerelease --title "Bulut açılış denemesi" --notes "Derleme makinesinde 8 sn çalıştırma" --target ${{ github.sha }}; fi
+          if [ -f build/ekran.png ]; then gh release create deneme build/ekran.png build/run.log $(ls build/gorunum.png 2>/dev/null) --prerelease --title "Bulut açılış denemesi" --notes "Derleme makinesinde 8 sn çalıştırma" --target ${{ github.sha }}; fi
       - uses: actions/upload-artifact@v4
         with:
           name: RQ-mac
