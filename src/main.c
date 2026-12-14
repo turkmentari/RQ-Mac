@@ -66,6 +66,17 @@ static RGB3 cmix(RGB3 a, RGB3 b, double t) {
 static uint32_t px(RGB3 c) { return ((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | (uint32_t)c.b; }
 static COLORREF cref(RGB3 c) { return RGB(c.r, c.g, c.b); }
 static const RGB3 WHITE = {255, 255, 255};
+/* parlaklık: k < 1 karartır; k > 1 rengin tonunu bozmadan en parlağına kadar çıkar,
+   artanı beyaza açılarak verir (1 px segmentler de canlı görünsün) */
+static RGB3 cbright(RGB3 c, double k) {
+    if (k == 1.0) return c;
+    if (k < 1) return cscale(c, k);
+    int mx = c.r > c.g ? (c.r > c.b ? c.r : c.b) : (c.g > c.b ? c.g : c.b);
+    if (mx <= 0) return c;
+    double full = 255.0 / mx; /* bu kata kadar ton korunur */
+    if (k <= full) return cscale(c, k);
+    return cmix(cscale(c, full), WHITE, fmin(0.6, (k / full - 1) * 0.25));
+}
 
 /* ======================================================================
  * Temalar
@@ -153,10 +164,10 @@ typedef struct {
     int custom[3][3], frame[3], elc[3], el[3][3];
     wchar_t name[EQP_NAME];
     int look;               /* görünüm ayarları da kayıtlı mı (eski presetlerde yalnızca renkler var) */
-    double lk[36];          /* [35] segment kalınlığı px (0 OTO, -1 kayıtta yok); [30..31] pencere boyutu (0 = yok); bant, segment, genişlik, yükseklik, tepe, kazanç, düşüş, stereo yerleşimi... (look_get) */
+    double lk[38];          /* [35] segment kalınlığı px (0 OTO, -1 kayıtta yok); [30..31] pencere boyutu (0 = yok); bant, segment, genişlik, yükseklik, tepe, kazanç, düşüş, stereo yerleşimi... (look_get) */
 } ColorPreset;
 #define CP_NUMS 26
-#define CP_LOOK 36
+#define CP_LOOK 38
 
 typedef struct {
     int bands, source, theme, peak_mode, start_fullscreen;
@@ -204,6 +215,8 @@ typedef struct {
     double label_scale;     /* J / Shift+J: etiket yazılarının boyutu (1 = otomatik boyut) */
     double num_scale;       /* K / Shift+K: frekans / dB yazılarının boyutu */
     double menu_scale;      /* sağ tık menüsünün boyutu (Görünüm ekranından) */
+    double seg_bright;      /* segment parlaklığı (1 = tema rengi) */
+    double lab_bright;      /* etiket (başlık / göstergeler) parlaklığı */
 } Settings;
 
 static Settings settings_defaults(void) {
@@ -220,6 +233,8 @@ static Settings settings_defaults(void) {
     s.label_scale = 1.0;
     s.num_scale = 1.0;
     s.menu_scale = 1.0;
+    s.seg_bright = 1.0;
+    s.lab_bright = 1.0;
     s.pop_scale[0] = s.pop_scale[1] = s.pop_scale[2] = 1.0;
     int cl[3][3] = {{40, 255, 90}, {255, 225, 40}, {255, 40, 30}};
     memcpy(s.custom, cl, sizeof cl);
@@ -264,6 +279,8 @@ static void settings_validate(Settings *s) {
     s->label_scale = clampd(s->label_scale, 0.5, 3.0);
     s->num_scale = clampd(s->num_scale, 0.5, 3.0);
     s->menu_scale = clampd(s->menu_scale, 0.7, 2.0);
+    s->seg_bright = clampd(s->seg_bright, 0.2, 3.0);
+    s->lab_bright = clampd(s->lab_bright, 0.2, 3.0);
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++) s->custom[i][j] = clampi(s->custom[i][j], 0, 255);
     s->nfav = clampi(s->nfav, 0, MAXFAV);
@@ -587,6 +604,7 @@ static int settings_load_file(Settings *s, const wchar_t *path) {
             if (nl < 34) c->lk[32] = c->lk[33] = 0; /* etiket / kumanda boyutu yok: değiştirme */
             if (nl < 35) c->lk[34] = 0; /* menü boyutu yok: değiştirme */
             if (nl < 36) c->lk[35] = -1; /* segment kalınlığı yok: değiştirme */
+            if (nl < 38) c->lk[36] = c->lk[37] = 0; /* parlaklıklar yok: değiştirme */
         }
     }
     jint(js, "language", &s->lang);
@@ -594,6 +612,8 @@ static int settings_load_file(Settings *s, const wchar_t *path) {
     jnum(js, "label_scale", &s->label_scale);
     jnum(js, "num_scale", &s->num_scale);
     jnum(js, "menu_scale", &s->menu_scale);
+    jnum(js, "segment_brightness", &s->seg_bright);
+    jnum(js, "label_brightness", &s->lab_bright);
     {
         const char *q = jfind(js, "media_apps");
         if (q && *q == '[') {
@@ -714,6 +734,7 @@ static void settings_save(const Settings *s) {
     fprintf(f, "  \"dock\": %s,\n  \"color_linked\": %s,\n", B(s->dock), B(s->color_linked));
     fprintf(f, "  \"player\": %s,\n", B(s->player));
     fprintf(f, "  \"label_scale\": %.2f,\n  \"num_scale\": %.2f,\n  \"menu_scale\": %.2f,\n", s->label_scale, s->num_scale, s->menu_scale);
+    fprintf(f, "  \"segment_brightness\": %.2f,\n  \"label_brightness\": %.2f,\n", s->seg_bright, s->lab_bright);
     if (s->app_src[0]) fprintf(f, "  \"app_source\": \"%s\",\n", s->app_src);
     if (s->known[0][0]) {
         fprintf(f, "  \"media_apps\": [");
@@ -2058,6 +2079,8 @@ static const wchar_t *const I18N[][4] = {
     {L"SEGMENT BOSLUGU %%%d", L"SEGMENT GAP %%%d", L"SEGMENTABSTAND %%%d", L"ЗАЗОР СЕГМЕНТОВ %%%d"},
     {L"SIFIRLA", L"RESET", L"RESET", L"СБРОС"},
     {L"SEGMENT KALINLIĞI", L"SEGMENT HEIGHT", L"SEGMENTHÖHE", L"ТОЛЩИНА СЕГМЕНТА"},
+    {L"SEGMENT PARLAKLIĞI", L"SEGMENT BRIGHTNESS", L"SEGMENTHELLIGKEIT", L"ЯРКОСТЬ СЕГМЕНТОВ"},
+    {L"ETİKET PARLAKLIĞI", L"LABEL BRIGHTNESS", L"BESCHRIFTUNGSHELLIGKEIT", L"ЯРКОСТЬ ПОДПИСЕЙ"},
     {L"OTO", L"AUTO", L"AUTO", L"АВТО"},
     {L"SONUK SEGMENT %%%d", L"GHOST SEGMENTS %%%d", L"GEISTERSEGMENTE %%%d", L"ТУСКЛЫЕ СЕГМЕНТЫ %%%d"},
     {L"STEREO (SOL | SAG)", L"STEREO (LEFT | RIGHT)", L"STEREO (LINKS | RECHTS)", L"СТЕРЕО (ЛЕВЫЙ | ПРАВЫЙ)"},
@@ -2234,7 +2257,7 @@ typedef struct {
 typedef struct {
     PanelSpec spec;
     int n, bw, gap, xs[MAXB], col_h, y0, tops[MAXSEG], bottoms[MAXSEG], title_y, glow_m, lab_step;
-    Buf ghost, lit, peakc, glow, litr, glowr; /* litr/glowr: LED yazıdaki kırmızı rakamlar */
+    Buf ghost, lit, peakc, glow, litr, glowr, litw, gloww; /* litr/glowr: LED yazıdaki kırmızı, litw/gloww: beyaz harfler */
     RECT dirty;
     RECT toggle; /* sol panelde SPOTIFY ON/OFF yazısı (tıklanır) */
     int fo;      /* çerçevenin barlardan taşma payı (yoksa 0): etiketler çerçevenin köşelerine hizalanır */
@@ -2244,7 +2267,7 @@ typedef struct {
 typedef struct {
     int scr_w, scr_h, zoom_i, n, sr, nbands, np;
     PanelSpec specs[2];
-    int bar_width, bar_gap, segments, hs_i, sgr_i, ghost_i, glow, reserve, show, dbr_i, seg_px;
+    int bar_width, bar_gap, segments, hs_i, sgr_i, ghost_i, glow, reserve, show, dbr_i, seg_px, sb_i, lb_i;
     int theme, custom[9];
     int frame_w, frame_color[3];
     int el_custom[3], el_col[3][3];
@@ -2277,6 +2300,8 @@ static const wchar_t *ANN_TEXT[7] = {L"INPUT", L"ANALYZE", L"DEMO", L"PEAK", L"H
 /* etiket / ölçek / tepe renkleri: elle seçildiyse o, değilse temadan */
 static RGB3 el_rgb(const Settings *s, int i) { return rgb3(s->el_col[i][0], s->el_col[i][1], s->el_col[i][2]); }
 static RGB3 label_color(const Settings *s, const Theme *th) { return s->el_custom[0] ? el_rgb(s, 0) : th->label; }
+/* analizör üstündeki başlık / göstergeler: etiket parlaklığı ile */
+static RGB3 label_draw_color(const Settings *s, const Theme *th) { return cbright(label_color(s, th), s->lab_bright); }
 static RGB3 el_default(const Theme *th, int i) {
     if (i == 0) return th->label;
     if (i == 1) return cscale(th->label, 0.55);
@@ -2305,7 +2330,7 @@ static void panel_build(Scene *S, Panel *P, const Settings *s, const Theme *th, 
     int my = (int)fmax(10, (int)(H * 0.03));
     int avail_h = H - top_res - bot_res - 2 * my;
     if (avail_h < 10) avail_h = 10;
-    /* dB cetveli ve Hz yazısı için gereken yan pay (K boyutuna göre); her iki
+    /* dB cetveli için gereken yan pay (K boyutuna göre); her iki
        panelde aynı kuralla hesaplanır, böylece sol ve sağ analizör birebir aynı kalır */
     int scale_need = 0;
     if (reserve_labels && S->nsmall) {
@@ -2346,8 +2371,6 @@ static void panel_build(Scene *S, Panel *P, const Settings *s, const Theme *th, 
         int gm = (int)fmax(3, (int)(fmin(bw, pt) * 0.7));
         int fo_e = s->frame_w > 0 ? gm + 4 + s->frame_w : 0;
         int need = scale_need + fo_e;
-        int hz_need = text_size(S->nsmall, L"Hz").cx + 10; /* Hz: xs[n-1] + bw + 8 */
-        if (hz_need > need) need = hz_need;
         int side = (W - total) / 2;
         if (P->spec.fit || P->spec.align) side = mx;
         if (side >= need || W - 2 * need < 10) break;
@@ -2388,21 +2411,25 @@ static void panel_build(Scene *S, Panel *P, const Settings *s, const Theme *th, 
     buf_alloc(&P->lit, bw, col_h);
     buf_alloc(&P->peakc, bw, col_h);
     buf_alloc(&P->litr, bw, col_h);
-    const RGB3 RED = {255, 36, 28};
+    buf_alloc(&P->litw, bw, col_h);
+    double sb = s->seg_bright;
+    const RGB3 RED = cbright(rgb3(255, 36, 28), sb), WH = rgb3(235, 235, 235);
     int round = fmin(bw, pitch) >= 6;
     for (int i = 0; i < segs; i++) {
         int ry = P->tops[i], rh = P->bottoms[i] - P->tops[i];
-        RGB3 c = theme_color_at(th, (i + 0.5) / segs);
-        fill_rect_round(&P->ghost, 0, ry, bw, rh, px(ghost_color(th, c, s->ghost)), round);
+        RGB3 c0 = theme_color_at(th, (i + 0.5) / segs), c = cbright(c0, sb);
+        fill_rect_round(&P->ghost, 0, ry, bw, rh, px(ghost_color(th, c0, s->ghost)), round);
         fill_rect_round(&P->lit, 0, ry, bw, rh, px(c), round);
         fill_rect_round(&P->litr, 0, ry, bw, rh, px(RED), round);
-        RGB3 pc = s->el_custom[2] ? el_rgb(s, 2) : cmix(c, WHITE, th->peak_whiten);
+        fill_rect_round(&P->litw, 0, ry, bw, rh, px(WH), round);
+        RGB3 pc = cbright(s->el_custom[2] ? el_rgb(s, 2) : cmix(c0, WHITE, th->peak_whiten), sb);
         fill_rect_round(&P->peakc, 0, ry, bw, rh, px(pc), round);
         if (rh >= 4 && bw >= 4) {
             /* segmentin üst kenarında ince parlak şerit: fiziksel LED/VFD hissi */
             int hh = rh / 5 < 1 ? 1 : rh / 5;
             fill_rect(&P->lit, 1, ry, bw - 2, hh, px(cmix(c, WHITE, 0.35)));
             fill_rect(&P->litr, 1, ry, bw - 2, hh, px(cmix(RED, WHITE, 0.35)));
+            fill_rect(&P->litw, 1, ry, bw - 2, hh, px(WHITE));
             fill_rect(&P->peakc, 1, ry, bw - 2, hh, px(s->el_custom[2] ? cmix(pc, WHITE, 0.35) : cmix(c, WHITE, 0.6)));
         }
     }
@@ -2412,17 +2439,23 @@ static void panel_build(Scene *S, Panel *P, const Settings *s, const Theme *th, 
     P->glow_m = m;
     if (s->glow) {
         int gw = bw + 2 * m, gh = col_h + 2 * m;
+        double gs = fmin(2.0, th->glow_strength * sb); /* parlama da segment parlaklığıyla */
         buf_alloc(&P->glow, gw, gh);
         blit(&P->glow, m, m, &P->lit, 0, 0, bw, col_h, 0);
         int f = m / 2 < 2 ? 2 : m / 2;
         box_blur(&P->glow, f);
         box_blur(&P->glow, f);
-        shade_rect(&P->glow, 0, 0, gw, gh, (int)(256 * th->glow_strength), 0);
+        shade_rect(&P->glow, 0, 0, gw, gh, (int)(256 * gs), 0);
         buf_alloc(&P->glowr, gw, gh);
         blit(&P->glowr, m, m, &P->litr, 0, 0, bw, col_h, 0);
         box_blur(&P->glowr, f);
         box_blur(&P->glowr, f);
-        shade_rect(&P->glowr, 0, 0, gw, gh, (int)(256 * th->glow_strength), 0);
+        shade_rect(&P->glowr, 0, 0, gw, gh, (int)(256 * gs), 0);
+        buf_alloc(&P->gloww, gw, gh);
+        blit(&P->gloww, m, m, &P->litw, 0, 0, bw, col_h, 0);
+        box_blur(&P->gloww, f);
+        box_blur(&P->gloww, f);
+        shade_rect(&P->gloww, 0, 0, gw, gh, (int)(256 * gs), 0);
     }
 
     /* statik arka plan: sönük segmentler */
@@ -2448,7 +2481,7 @@ static void panel_build(Scene *S, Panel *P, const Settings *s, const Theme *th, 
 
     /* frekans / dB ölçeği her zaman çizilir; L yalnızca başlığı ve göstergeleri kapatır */
     if (reserve_labels && n > 0) {
-        RGB3 lab = label_color(s, th), dim = cscale(lab, 0.55);
+        RGB3 lab = label_draw_color(s, th), dim = cscale(lab, 0.55);
         RGB3 tl = th->label, sc_lab, sc_unit, sc_db, sc_line;
         if (s->el_custom[1]) {
             RGB3 c = el_rgb(s, 1);
@@ -2475,23 +2508,23 @@ static void panel_build(Scene *S, Panel *P, const Settings *s, const Theme *th, 
             int w = text_size(font, labels[i]).cx;
             draw_text(dc, font, P->xs[i] + bw / 2 - w / 2, ly, labels[i], sc_lab);
         }
-        draw_text(dc, small, P->xs[n - 1] + bw + 8, ly, L"Hz", sc_unit);
 
-        /* dB cetveli (sol) */
-        int x_right = P->xs[0] - 8 - fo;
+        /* dB cetveli: solda; stereoda sol analizörün cetveli sağında (iki analizör ortaya bakar, simetrik) */
+        int db_right = P->spec.tag == 1;
+        int x_right = P->xs[0] - 8 - fo, x_left = P->xs[n - 1] + bw + 8 + fo;
         int sh = line_h(small);
         for (int db = 0; db >= -(int)s->db_range; db -= 10) {
             double frac = 1.0 + db / s->db_range;
             int y = P->y0 + (int)(col_h * (1 - frac));
             wchar_t t[16];
             if (db) _snwprintf(t, 16, L"%d", db);
-            else wcscpy(t, L" 0");
+            else wcscpy(t, db_right ? L"0" : L" 0");
             t[15] = 0;
             int w = text_size(small, t).cx;
-            draw_text(dc, small, x_right - w, y - sh / 2, t, sc_db);
+            draw_text(dc, small, db_right ? x_left : x_right - w, y - sh / 2, t, sc_db);
         }
         int dbw = text_size(small, L"dB").cx;
-        draw_text(dc, small, x_right - dbw, P->y0 - sh - 4 - (fo ? 4 : 0), L"dB", sc_unit);
+        draw_text(dc, small, db_right ? x_left : x_right - dbw, P->y0 - sh - 4 - (fo ? 4 : 0), L"dB", sc_unit);
 
         font = S->font; /* başlıklar: J ile boyutlanır */
         small = S->small;
@@ -2598,7 +2631,13 @@ static int mtx_try_x(unsigned char *m, int cols, int segs, const char *const *li
         for (const char *ch = lines[l]; *ch; ch++) {
             if (*ch == ' ') { x++; continue; }
             /* değer (rakamlar / MUTE) kırmızı: 2, VOL / SYS VOL yazısı tema rengi: 1 */
+#ifdef RQ_MAC
+            /* Mac: SYS ve MUTE kırmızı, VOL ve sayı beyaz */
+            const char *sw = strstr(lines[l], "SYS");
+            unsigned char on = g_mtx_allred || (mw && ch >= mw && ch < mw + 4) || (sw && ch >= sw && ch < sw + 3) ? 2 : 3;
+#else
             unsigned char on = g_mtx_allred || (*ch >= '0' && *ch <= '9') || (mw && ch >= mw && ch < mw + 4) ? 2 : 1;
+#endif
             const unsigned char *g_ = mtx_glyph(big, *ch);
             if (g_)
                 for (int r = 0; r < gh; r++)
@@ -2673,6 +2712,8 @@ static void scene_draw(Scene *S, Dib *scr, const Settings *s, const Theme *th, i
     k.hs_i = (int)lround(s->height_scale * 1000);
     k.sgr_i = (int)lround(s->segment_gap_ratio * 1000);
     k.seg_px = s->seg_px;
+    k.sb_i = (int)lround(s->seg_bright * 100);
+    k.lb_i = (int)lround(s->lab_bright * 100);
     k.ghost_i = (int)lround(s->ghost * 1000);
     k.glow = s->glow; k.reserve = reserve_labels; k.show = show_labels;
     k.dbr_i = (int)lround(s->db_range * 10);
@@ -2788,8 +2829,10 @@ static void scene_draw(Scene *S, Dib *scr, const Settings *s, const Theme *th, i
                     int v = g_mtx[pi][i * segs + j];
                     if (!v) continue;
                     int x = P->xs[i], t = P->tops[j], b = P->bottoms[j];
-                    if (S->has_glow) blit(&scr->b, x - m, y0 + t - m, v == 2 ? &P->glowr : &P->glow, 0, t, bw + 2 * m, b - t + 2 * m, 1);
-                    blit(&scr->b, x, y0 + t, v == 2 ? &P->litr : &P->lit, 0, t, bw, b - t, 0);
+                    const Buf *gb = v == 2 ? &P->glowr : v == 3 ? &P->gloww : &P->glow;
+                    const Buf *lb = v == 2 ? &P->litr : v == 3 ? &P->litw : &P->lit;
+                    if (S->has_glow) blit(&scr->b, x - m, y0 + t - m, gb, 0, t, bw + 2 * m, b - t + 2 * m, 1);
+                    blit(&scr->b, x, y0 + t, lb, 0, t, bw, b - t, 0);
                 }
             continue;
         }
@@ -2813,7 +2856,7 @@ static void scene_draw(Scene *S, Dib *scr, const Settings *s, const Theme *th, i
         }
     }
     for (int pi = 0; pi < S->np; pi++)
-        if (show_labels && S->p[pi].spec.ann && S->p[pi].n > 0) draw_annunciators(S, &S->p[pi], scr->dc, label_color(s, th), st);
+        if (show_labels && S->p[pi].spec.ann && S->p[pi].n > 0) draw_annunciators(S, &S->p[pi], scr->dc, label_draw_color(s, th), st);
 }
 
 static void draw_osd(Dib *scr, const wchar_t *text, double alpha, const Theme *th) {
@@ -3259,10 +3302,10 @@ static void build_wheel(int R) {
 }
 
 /* renklerin altındaki ayar satırları (iki sütun): yazı, -, değer, + */
-enum { PR_FRAME, PR_MENU, PR_LABEL, PR_NUM, PR_SEGS, PR_SEGGAP, PR_SEGPX, PR_BARW, PR_PEAK, PR_GAP, PR_FALL, PR_GAIN, PR_GHOST, PR_N };
-#define PR_LEFT 7 /* sol sütundaki satır sayısı */
-static const wchar_t *PR_NAMES[PR_N] = {L"ÇERÇEVE KALINLIĞI", L"MENÜ BOYUTU", L"ETİKET BOYUTU", L"FREKANS/dB BOYUTU",
-                                        L"SEGMENT SAYISI", L"SEGMENT ARALIĞI", L"SEGMENT KALINLIĞI", L"BAR GENİŞLİĞİ", L"PEAK HOLD SÜRESİ",
+enum { PR_FRAME, PR_MENU, PR_LABEL, PR_LABBR, PR_NUM, PR_SEGS, PR_SEGGAP, PR_SEGPX, PR_SEGBR, PR_BARW, PR_PEAK, PR_GAP, PR_FALL, PR_GAIN, PR_GHOST, PR_N };
+#define PR_LEFT 8 /* sol sütundaki satır sayısı */
+static const wchar_t *PR_NAMES[PR_N] = {L"ÇERÇEVE KALINLIĞI", L"MENÜ BOYUTU", L"ETİKET BOYUTU", L"ETİKET PARLAKLIĞI", L"FREKANS/dB BOYUTU",
+                                        L"SEGMENT SAYISI", L"SEGMENT ARALIĞI", L"SEGMENT KALINLIĞI", L"SEGMENT PARLAKLIĞI", L"BAR GENİŞLİĞİ", L"PEAK HOLD SÜRESİ",
                                         L"BARLAR ARASI BOŞLUK", L"BAR DÜŞÜŞ HIZI", L"KAZANÇ", L"GHOST SEGMENT"};
 
 /* satırın değer yazısı */
@@ -3276,6 +3319,8 @@ static void prow_text(int r, wchar_t *t, int n) {
     case PR_MENU: _snwprintf(t, n, L"%%%.0f", s->menu_scale * 100); break;
     case PR_LABEL: _snwprintf(t, n, L"%%%.0f", s->label_scale * 100); break;
     case PR_NUM: _snwprintf(t, n, L"%%%.0f", s->num_scale * 100); break;
+    case PR_LABBR: _snwprintf(t, n, L"%%%.0f", s->lab_bright * 100); break;
+    case PR_SEGBR: _snwprintf(t, n, L"%%%.0f", s->seg_bright * 100); break;
     case PR_SEGS: _snwprintf(t, n, L"%d", s->segments); break;
     case PR_SEGGAP:
         if (s->seg_px > 0) wcsncpy(t, TR(L"OTO"), n); /* kalınlık sabitken boşluk ondan çıkar */
@@ -3303,6 +3348,8 @@ static void prow_change(int r, int d) {
     case PR_FRAME: s->frame_w = d ? clampi(s->frame_w + d, 0, 20) : df.frame_w; break;
     case PR_MENU: s->menu_scale = d ? round(clampd(s->menu_scale + 0.1 * d, 0.7, 2.0) * 10) / 10 : 1.0; break;
     case PR_LABEL: s->label_scale = d ? round(clampd(s->label_scale + d * 0.03, 0.5, 3.0) * 100) / 100 : 1.0; break;
+    case PR_LABBR: s->lab_bright = d ? round(clampd(s->lab_bright + d * 0.05, 0.2, 3.0) * 100) / 100 : 1.0; break;
+    case PR_SEGBR: s->seg_bright = d ? round(clampd(s->seg_bright + d * 0.05, 0.2, 3.0) * 100) / 100 : 1.0; break;
     case PR_NUM: s->num_scale = d ? round(clampd(s->num_scale + d * 0.03, 0.5, 3.0) * 100) / 100 : 1.0; break;
     case PR_SEGS: s->segments = d ? clampi(s->segments + d, 6, MAXSEG) : df.segments; break;
     case PR_SEGGAP:
@@ -3698,6 +3745,8 @@ static void cp_save(int i) {
     p->lk[33] = s->num_scale;
     p->lk[34] = s->menu_scale;
     p->lk[35] = s->seg_px;
+    p->lk[36] = s->seg_bright;
+    p->lk[37] = s->lab_bright;
     p->lk[30] = p->lk[31] = 0;
 #ifdef _WIN32
     remember_windowed(); /* tam ekrandaysa son pencere boyutu */
@@ -3726,6 +3775,8 @@ static void cp_load(int i) {
         if (p->lk[33] > 0) s->num_scale = clampd(p->lk[33], 0.5, 3.0);
         if (p->lk[34] > 0) s->menu_scale = clampd(p->lk[34], 0.7, 2.0);
         if (p->lk[35] >= 0) s->seg_px = clampi((int)p->lk[35], 0, 200);
+        if (p->lk[36] > 0) s->seg_bright = clampd(p->lk[36], 0.2, 3.0);
+        if (p->lk[37] > 0) s->lab_bright = clampd(p->lk[37], 0.2, 3.0);
         if (!s->stereo && g.edit_layout) layout_edit_end();
         if (bands != s->bands) {
             reconfigure();
@@ -3833,7 +3884,9 @@ static int picker_mouse(UINT type, int x, int y, int shift) {
                 prow_change(r, op);
                 wchar_t v[40];
                 prow_text(r, v, 40);
-                osd(L"%ls  %ls", TR(PR_NAMES[r]), v);
+                /* etiket boyu / parlaklığı: bilgi yazısı başlıkların yerine çıkıp onları gizlerdi, değişim görünmezdi */
+                if (r == PR_LABEL || r == PR_LABBR) g.osd_until = 0;
+                else osd(L"%ls  %ls", TR(PR_NAMES[r]), v);
 #ifdef _WIN32
                 if (r == PR_MENU) menu_preview();
 #endif
@@ -7076,7 +7129,8 @@ static void handle_key(int vk) {
     } else if (vk == 'J') { /* etiket yazıları: J büyüt, Shift+J küçült (barlar yerinde kalır) */
         s->label_scale = round(clampd(s->label_scale + (shift ? -0.03 : 0.03), 0.5, 3.0) * 100) / 100;
         g.force_full = 1;
-        osd(TR(L"ETIKET BOYUTU %%%.0f"), s->label_scale * 100);
+        /* bilgi yazısı yok: yazı başlıkların yerine çıkıp onları gizlerdi, boyut değişimi görünmezdi */
+        g.osd_until = 0;
     } else if (vk == 'K') { /* frekans / dB yazıları: K büyüt, Shift+K küçült (barlar yerinde kalır) */
         s->num_scale = round(clampd(s->num_scale + (shift ? -0.03 : 0.03), 0.5, 3.0) * 100) / 100;
         g.force_full = 1;
@@ -7107,6 +7161,7 @@ static void handle_key(int vk) {
         s->height_scale = d.height_scale; s->segment_gap_ratio = d.segment_gap_ratio; s->seg_px = d.seg_px;
         s->ghost = d.ghost; s->glow = d.glow; s->gain_db = d.gain_db; s->fall_speed = d.fall_speed;
         s->label_scale = d.label_scale; s->num_scale = d.num_scale; s->menu_scale = d.menu_scale;
+        s->seg_bright = d.seg_bright; s->lab_bright = d.lab_bright;
         g.force_full = 1;
         osd(TR(L"VARSAYILAN GORUNUM"));
     }
@@ -7154,6 +7209,50 @@ static void popups_outside_click(void) {
         if (g.eq_open) set_eq(0);
     }
     was_ours = ours;
+}
+#endif
+
+#ifdef RQ_MAC
+/* Mac: sistem sesi değişince (klavye, menü çubuğu, teker) iki analizörde SYS VOL XX; 0 / sessizde MUTE */
+static int mac_vol_visible(void) { return g.vol_t > 0 && now_s() - g.vol_t < 1.5; }
+static void mac_vol_tick(void) {
+    static double t_last;
+    static int known, lvl_i = -1, mute_last = -1;
+    double t = now_s();
+    if (t - t_last < 0.12) return;
+    t_last = t;
+    float l = 0;
+    int m = 0;
+    int okv = mac_vol_get(&l, &m);
+    static int logged = -1;
+    if (okv != logged) {
+        logged = okv;
+        mac_log(okv ? "sistem sesi: cikis aygitinin ses ayari okunuyor" : "sistem sesi: cikis aygitinin ses ayari YOK (SYS VOL gosterilemez)");
+    }
+    if (!okv) { /* aygıtın ses ayarı yok */
+        if (g.mute_sys) g.force_full = 1;
+        g.mute_sys = 0;
+        known = 0;
+        return;
+    }
+    int li = (int)(l * 100 + 0.5);
+    if (known && li == lvl_i && m == mute_last) return;
+    g.vol_level = l;
+    g.vol_mute = m;
+    g.mute_sys = m || li == 0;
+    if (known) g.vol_t = t; /* açılışta gösterme, yalnızca değişince */
+    known = 1;
+    lvl_i = li;
+    mute_last = m;
+    g.force_full = 1;
+}
+/* analizör üstünde teker: çentik başına %2 (Windows'taki gibi) */
+static void mac_vol_wheel(double steps) {
+    float l = 0;
+    int m = 0;
+    if (!mac_vol_get(&l, &m)) return;
+    l = (float)fmin(1, fmax(0, floor((l + 0.02 * steps) * 50 + 0.5) / 50));
+    mac_vol_set(l, m && steps > 0 ? 0 : -1);
 }
 #endif
 
@@ -7283,6 +7382,10 @@ static void render_frame(void) {
     overlay |= vol_visible() || g.mute_app || g.mute_sys;
     app_watch();
 #endif
+#ifdef RQ_MAC
+    mac_vol_tick();
+    overlay |= mac_vol_visible() || g.mute_sys;
+#endif
     /* katman (OSD / FPS / yerleşim) bu veya önceki karede varsa tüm ekran yenilenir */
     int full = overlay || g.prev_overlay || g.force_full;
     g.prev_overlay = overlay;
@@ -7294,6 +7397,13 @@ static void render_frame(void) {
         if (vol_visible() && (pi == g.vol_panel || g.vol_panel == VOL_PANEL_ALL))
             mtx_volume(pi, n, s->segments, (int)(g.vol_level * 100 + 0.5), g.vol_mute, sys);
         else if (sys ? g.mute_sys : g.mute_app) mtx_mute(pi, n, s->segments);
+    }
+#endif
+#ifdef RQ_MAC
+    g_mtx_on[0] = g_mtx_on[1] = 0;
+    for (int pi = 0; pi < np && pi < 2; pi++) {
+        if (g.mute_sys) mtx_mute(pi, n, s->segments); /* ses 0 ya da sessiz: kırmızı MUTE */
+        else if (mac_vol_visible()) mtx_volume(pi, n, s->segments, (int)(g.vol_level * 100 + 0.5), 0, 1);
     }
 #endif
     float *lv[2] = {g_level[0], g_level[1]};

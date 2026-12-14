@@ -274,9 +274,15 @@ static void lx_mouse_down(int button, int x, int y) {
     if (g_pick.active) close_picker();
     if (g.eq_open) set_eq(0);
     if (g.show_help) set_help(0);
+    if (frameless()) { /* başlıksız pencere: analizörden tutup taşı */
+        g_lx.wdrag = 1; /* wd_gx/gy: tıklanan noktanın pencere içi konumu (nokta); taşırken imlecin altında kalır */
+        SDL_GetWindowPosition(g_lx.o[0].win, &g_lx.wd_wx, &g_lx.wd_wy);
+        SDL_CaptureMouse(SDL_TRUE);
+    }
 }
 static void lx_mouse_up(int button, int x, int y) {
     if (button == SDL_BUTTON_LEFT) {
+        if (g_lx.wdrag) { g_lx.wdrag = 0; SDL_CaptureMouse(SDL_FALSE); remember_windowed(); }
         g_lx.drag = 0;
         if (g_lx.cap >= 0) lx_pop_mouse(g_lx.cap, WM_LBUTTONUP, x, y, lx_mk() & ~(WPARAM)MK_LBUTTON);
         g_lx.cap = -1;
@@ -289,6 +295,7 @@ static void lx_mouse_move(int x, int y) {
         g_lx.menu_hot = it >= 0 ? it : -1;
         return;
     }
+    if (g_lx.wdrag) return; /* pencere taşıma olay döngüsünde (nokta koordinatıyla) */
     if (g_lx.drag) {
         int i = g_lx.drag - 1;
         g_lx.pop_dx[i] = g_lx.drag_ox + x - g_lx.drag_mx;
@@ -390,7 +397,8 @@ static SDL_HitTestResult lx_hit(SDL_Window *w, const SDL_Point *p, void *ud) {
     if (b) return SDL_HITTEST_RESIZE_BOTTOM;
     if (l) return SDL_HITTEST_RESIZE_LEFT;
     if (r) return SDL_HITTEST_RESIZE_RIGHT;
-    return SDL_HITTEST_DRAGGABLE;
+    /* iç alan sistemin sürükleme alanı değil: çift tık (tam ekran) bize gelsin, taşıma elle (lx_win_drag) */
+    return SDL_HITTEST_NORMAL;
 }
 static int lx_open_outputs(void) {
     g_lx.nout = 1;
@@ -514,6 +522,13 @@ int main(int argc, char **argv) {
                 break;
             }
             case SDL_MOUSEMOTION: {
+                if (g_lx.wdrag) { /* başlıksız pencereyi taşı: pencere içi konum + pencerenin yeri = ekran konumu */
+                    if (!frameless()) { g_lx.wdrag = 0; SDL_CaptureMouse(SDL_FALSE); break; }
+                    int wx, wy;
+                    SDL_GetWindowPosition(g_lx.o[0].win, &wx, &wy);
+                    SDL_SetWindowPosition(g_lx.o[0].win, wx + e.motion.x - g_lx.wd_gx, wy + e.motion.y - g_lx.wd_gy);
+                    break;
+                }
                 int x = e.motion.x, y = e.motion.y;
                 lx_map(e.motion.windowID, &x, &y);
                 g_lx.mx = x; g_lx.my = y;
@@ -523,10 +538,13 @@ int main(int argc, char **argv) {
             }
             case SDL_MOUSEBUTTONDOWN: {
                 int x = e.button.x, y = e.button.y;
+                g_lx.wd_gx = x; /* nokta: pencere taşıma başlarsa kullanılır */
+                g_lx.wd_gy = y;
                 lx_map(e.button.windowID, &x, &y);
                 g_lx.mouse_t = now_s();
                 if (e.button.button == SDL_BUTTON_LEFT && e.button.clicks == 2 && !g_lx.menu && lx_pop_at(x, y) < 0 &&
                     !g_pick.active && !g.show_help && !g.edit_layout) {
+                    if (g_lx.wdrag) { g_lx.wdrag = 0; SDL_CaptureMouse(SDL_FALSE); }
                     set_fullscreen(!g.fullscreen); /* Windows'taki gibi çift tık = tam ekran */
                     break;
                 }
@@ -539,10 +557,21 @@ int main(int argc, char **argv) {
                 lx_mouse_up(e.button.button, x, y);
                 break;
             }
-            case SDL_MOUSEWHEEL:
+            case SDL_MOUSEWHEEL: {
                 g_lx.mouse_t = now_s();
-                lx_wheel(g_lx.mx, g_lx.my, e.wheel.y);
+                if (g_lx.menu || lx_pop_at(g_lx.mx, g_lx.my) >= 0 || g.edit_layout) {
+                    lx_wheel(g_lx.mx, g_lx.my, e.wheel.y);
+                    break;
+                }
+                /* analizör üstünde teker = sistem sesi (çentik başına %2); trackpad küçük adımlarla birikir */
+                static double acc;
+                double dy = e.wheel.preciseY;
+                if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) dy = -dy;
+                acc += dy;
+                double st = acc >= 1 ? floor(acc) : acc <= -1 ? ceil(acc) : 0;
+                if (st) { acc -= st; mac_vol_wheel(st); }
                 break;
+            }
             case SDL_WINDOWEVENT:
                 if (e.window.event == SDL_WINDOWEVENT_CLOSE) { request_quit(); break; }
                 if (e.window.event == SDL_WINDOWEVENT_MOVED) remember_windowed();

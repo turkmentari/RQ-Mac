@@ -308,3 +308,83 @@ int mac_sck_start(RqAudioCb cb, void *ud) {
         return 1;
     }
 }
+
+/* ======================================================================
+ * Sistem sesi (varsayılan çıkış aygıtı): ses düzeyi ve sessiz.
+ * Aygıtın ses ayarı yoksa (bazı ses kartları) 0 döner.
+ * ====================================================================== */
+#import <CoreAudio/CoreAudio.h>
+#import <AudioToolbox/AudioToolbox.h>
+
+static AudioObjectID rq_out_dev(void) {
+    AudioObjectID dev = kAudioObjectUnknown;
+    UInt32 sz = sizeof dev;
+    AudioObjectPropertyAddress a = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
+                                    kAudioObjectPropertyElementMain};
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &sz, &dev) != noErr) return kAudioObjectUnknown;
+    return dev;
+}
+
+/* lvl 0..1, mute 0/1; dönüş: 1 = okundu */
+int mac_vol_get(float *lvl, int *mute) {
+    AudioObjectID dev = rq_out_dev();
+    if (dev == kAudioObjectUnknown) return 0;
+    Float32 v = 0;
+    UInt32 sz = sizeof v;
+    AudioObjectPropertyAddress a = {kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeOutput,
+                                    kAudioObjectPropertyElementMain};
+    int ok = 0;
+    if (AudioObjectHasProperty(dev, &a) && AudioObjectGetPropertyData(dev, &a, 0, NULL, &sz, &v) == noErr) ok = 1;
+    if (!ok) { /* sanal ana ses yok: ana kanal ya da 1. kanal */
+        a.mSelector = kAudioDevicePropertyVolumeScalar;
+        for (UInt32 el = 0; el <= 2 && !ok; el++) {
+            a.mElement = el;
+            sz = sizeof v;
+            if (AudioObjectHasProperty(dev, &a) && AudioObjectGetPropertyData(dev, &a, 0, NULL, &sz, &v) == noErr) ok = 1;
+        }
+    }
+    if (!ok) return 0;
+    UInt32 m = 0;
+    sz = sizeof m;
+    AudioObjectPropertyAddress am = {kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain};
+    if (!(AudioObjectHasProperty(dev, &am) && AudioObjectGetPropertyData(dev, &am, 0, NULL, &sz, &m) == noErr)) m = 0;
+    *lvl = v < 0 ? 0 : v > 1 ? 1 : v;
+    *mute = m != 0;
+    return 1;
+}
+
+/* lvl < 0: düzeyi değiştirme; mute < 0: sessizi değiştirme */
+int mac_vol_set(float lvl, int mute) {
+    AudioObjectID dev = rq_out_dev();
+    if (dev == kAudioObjectUnknown) return 0;
+    int ok = 0;
+    if (lvl >= 0) {
+        Float32 v = lvl > 1 ? 1 : lvl;
+        AudioObjectPropertyAddress a = {kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+                                        kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain};
+        Boolean st = false;
+        if (AudioObjectHasProperty(dev, &a) && AudioObjectIsPropertySettable(dev, &a, &st) == noErr && st &&
+            AudioObjectSetPropertyData(dev, &a, 0, NULL, sizeof v, &v) == noErr)
+            ok = 1;
+        if (!ok) {
+            a.mSelector = kAudioDevicePropertyVolumeScalar;
+            for (UInt32 el = 0; el <= 2; el++) {
+                a.mElement = el;
+                st = false;
+                if (AudioObjectHasProperty(dev, &a) && AudioObjectIsPropertySettable(dev, &a, &st) == noErr && st &&
+                    AudioObjectSetPropertyData(dev, &a, 0, NULL, sizeof v, &v) == noErr)
+                    ok = 1;
+            }
+        }
+    }
+    if (mute >= 0) {
+        UInt32 m = mute ? 1 : 0;
+        AudioObjectPropertyAddress am = {kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput,
+                                         kAudioObjectPropertyElementMain};
+        Boolean st = false;
+        if (AudioObjectHasProperty(dev, &am) && AudioObjectIsPropertySettable(dev, &am, &st) == noErr && st &&
+            AudioObjectSetPropertyData(dev, &am, 0, NULL, sizeof m, &m) == noErr)
+            ok = 1;
+    }
+    return ok;
+}

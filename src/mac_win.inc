@@ -24,6 +24,7 @@ typedef struct {
     int cursor_shown;
     int pop_dx[3], pop_dy[3]; /* açılır ekranların ortadan kaydırılması (boş yerden sürükleyerek) */
     int drag, drag_mx, drag_my, drag_ox, drag_oy; /* drag: sürüklenen ekran + 1 */
+    int wdrag, wd_gx, wd_gy, wd_wx, wd_wy; /* başlıksız pencereyi elle taşıma */
     double fs_t;          /* son tam ekran geçişi: geçiş sırasındaki boyutlar pencere boyutu sayılmaz */
 } LxState;
 static LxState g_lx = {.cap = -1, .menu_hot = -1, .cursor_shown = -1};

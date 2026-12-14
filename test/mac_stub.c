@@ -22,3 +22,7 @@ static void *th(void *a) {
 int mac_sck_start(RqAudioCb cb, void *ud) { if (!mac_screen_permission(1)) return 0; g_cb = cb; g_ud = ud; g_run = 1; pthread_create(&g_th, 0, th, 0); return 1; }
 void mac_sck_stop(void) { if (g_run) { g_run = 0; pthread_join(g_th, 0); } }
 void mac_log(const char *msg) { (void)msg; }
+/* test: sistem sesi (RQ_NOVOL = ses ayarı olmayan aygıt) */
+static float g_vl = 0.5f; static int g_vm;
+int mac_vol_get(float *l, int *m) { if (getenv("RQ_NOVOL")) return 0; *l = g_vl; *m = g_vm; return 1; }
+int mac_vol_set(float l, int m) { if (getenv("RQ_NOVOL")) return 0; if (l >= 0) g_vl = l; if (m >= 0) g_vm = m; return 1; }

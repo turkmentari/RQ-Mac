@@ -170,6 +170,9 @@ static inline FILE *_wfopen(const wchar_t *path, const wchar_t *mode) {
 #define PRIMARYLANGID(l) ((l) & 0x3ff)
 #ifdef RQ_MAC
 const char *mac_ui_lang(void); /* mac_sck.m: sistemin tercih ettiği dil ("tr", "en"...) */
+int mac_vol_get(float *lvl, int *mute); /* mac_sck.m: varsayılan çıkışın ses düzeyi (0..1) / sessiz */
+int mac_vol_set(float lvl, int mute);   /* <0: o değeri değiştirme */
+void mac_log(const char *msg);           /* ~/Library/Logs/RQ.log */
 #endif
 static inline int GetUserDefaultUILanguage(void) {
 #ifdef RQ_MAC
